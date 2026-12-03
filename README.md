@@ -1,39 +1,95 @@
-# Streaming Network Traffic Monitor: engine
+# Memory-Efficient Network Traffic Monitor
 
-## Build (from the repository root)
-    g++ -std=c++17 -O2 -Wall -o monitor src/main.cpp src/engine.cpp src/export.cpp src/record.cpp src/exact_table.cpp src/min_heap.cpp src/bloom_filter.cpp src/count_min_sketch.cpp src/approx_topk.cpp src/hash.cpp src/decision_tree.cpp
+**When are sketches good enough?** A C++ network monitor that detects infected devices twice, once with exact hash tables and once with fixed-memory sketches (Count-Min Sketch and Bloom filters), and measures how small the sketches can get before real attacks are missed.
+
+Team: Bliss Machado, Paulina Skurzak, Tapuwa Kabaira.
+
+**Intended users:** network administrators and security analysts who must watch traffic on devices with little memory (routers, taps, small appliances), and want to know when a cheap, fixed-memory monitor is as trustworthy as an exact one.
+
+## Research question
+On real traffic, how small can fixed-memory sketches be before a detector built on them misses infected hosts that exact counting catches, and how does the way a Bloom filter forgets old connections change the answer?
+
+## Main results so far (CTU-13 and CAIDA 2026)
+| Finding | Evidence |
+|---|---|
+| From 64 KB, sketch features detect as well as exact counting | F1 0.825 vs 0.800, 3/3 infected hosts, exact needed 5.8 MB (CTU-13 scenario 11) |
+| At 16 KB a real infected host is missed | F1 0.632, 2/3 hosts |
+| The Bloom filter's reset strategy matters as much as its size | On a botnet never seen in training: never reset 0.703 (exact 0.704), rotate 0.107, reset each window 0.073 at 4 MB |
+| At Internet scale the sketches are also faster | 10M CAIDA 2026 packets: exact 1,107 ns/record, sketches 652 ns/record |
+| A learned detector beats fixed thresholds | Decision tree F1 0.80+ vs 0.19 for the best fixed thresholds |
+
+## Methods
+| Side | Structures (all written by us) | Cost per record | Memory |
+|---|---|---|---|
+| Exact | Hash table with separate chaining, bounded min-heap (top-k) | expected O(1) | grows, Θ(devices + connections) |
+| Approximate | Count-Min Sketch (d × w), Bloom filters, k-candidate list | Θ(d) and Θ(k) | fixed |
+| Detection | Decision tree (CART, weighted Gini) on per-window features from either side | O(depth) per device | small |
+
+Features per device per 10-second window: flows, new connections, bytes, distinct destination ports, and three ratios.
+
+## Build
+Requirements: a C++17 compiler (GCC 9+ or Clang 10+). Nothing else to install: there is no third-party code.
+
+```bash
+cmake -S . -B build && cmake --build build      # CMake
+make                                            # or make (Linux/macOS), mingw32-make on Windows
+.\build.ps1                                     # or PowerShell on Windows, g++ only
+```
 
 ## Run
-    monitor                                   menu-driven program
-    monitor run data/ctu13/scenario11.csv     one run + results/dashboard_scenario11.json
-    monitor sweep data/ctu13/scenario11.csv   pick thresholds (exact side)
-    monitor bench data/ctu13/scenario11.csv data/ctu13/scenario10.csv data/ctu13/scenario9.csv
-                                              memory sweep, 5 timed runs -> results/benchmark_ctu13.csv/.json
+### One run on a recorded file
+```bash
+./monitor run data/ctu13/scenario11.csv --window 10 --model-exact models/tree_exact.txt --model-approx models/tree_approx.txt
+```
 
-    monitor features data/ctu13/scenario11.csv --window 10 --out results/features_s11.csv
-                                              one row per device per window: exact and sketch features
-    monitor train results/features_s10.csv --side approx --out results/tree_approx.txt --depth 6
-                                              C++ decision tree (CART), prints its rules
-    monitor test results/features_s9.csv --model results/tree_approx.txt
-                                              precision, recall, F1, FPR, FNR, hosts caught
+### Live monitoring (three traffic sources)
+| Source | Command |
+|---|---|
+| Replay a recording as if live (10× real time) | `./monitor stream data/ctu13/scenario11.csv --speed 10 --window 10` |
+| Follow a growing Zeek log | `./monitor stream /opt/zeek/logs/current/conn.log --source follow --format zeek` |
+| Follow NetFlow from nfdump | `nfdump -R /var/cache/nfdump -o csv > flows.csv` then `./monitor stream flows.csv --source follow` |
+| Capture an interface with tshark | `tshark -i eth0 -l -T fields -E separator=, -e frame.time_epoch -e ip.src -e ip.dst -e tcp.dstport -e udp.dstport -e ip.proto -e frame.len \| ./monitor stream --source stdin --format tshark` |
 
-Options: --mem KB  --scan N  --flood N  --window SEC  --bloom never|reset|rotate  --k N  --runs N
+Live formats carry no attack labels; their records are processed but not scored. Only capture traffic on networks you own or are allowed to monitor.
 
-## Files and owners
-| File | Part | Owner |
+### Experiments
+```bash
+./monitor bench FILE1 FILE2 FILE3                 # speed, memory, sketch and Bloom error, 16 KB to 1 MB, 5 runs
+./monitor mlsweep TEST.csv TRAIN.csv --window 10  # detection F1 vs sketch memory, 16 KB to 4 MB
+./monitor features FILE --out F.csv ; ./monitor train F.csv --side approx ; ./monitor test F2.csv --model results/tree_approx.txt
+```
+Run `./monitor` with no arguments for the menu.
+
+## Data
+| Dataset | Use | How to get it |
 |---|---|---|
-| record.cpp | CSV parsing and validation (parseLine) | Paulina |
-| bloom_filter.cpp | Bloom filter (bloomInsert, bloomContains) | Paulina |
-| exact_table.cpp | Exact hash table with chaining (hashUpdate, hashCount, hashAddPair, hashHasPair) | Tapuwa |
-| min_heap.cpp | Exact top-k with a bounded min-heap (heapTopK) | Tapuwa |
-| hash.cpp, count_min_sketch.cpp, approx_topk.cpp | Seeded hash, Count-Min Sketch, approximate top-k | Bliss |
-| engine.cpp | Streaming engine, windows, detectSpike, matchLabels | Team |
-| decision_tree.cpp | Decision tree (CART) trained on exact or sketch features | Team |
-| export.cpp, main.cpp | Output, menu, benchmark | Team |
+| CTU-13 scenarios 9, 10, 11 | Labeled real botnet traffic; main detection results | `data/README.md` |
+| CAIDA 100G 2026 (2026-01-15 13:00 UTC) | Real backbone traffic; speed, memory, sketch error | `data/README.md` |
+| Real CTU-13 sample in `data/sample/` | A 10-minute real slice of scenario 11 for quick demos | `scripts/make_samples.py` |
 
-If a teammate already has their own version of a file, they can replace it, keeping the same function names.
+All results and demos use real traffic only. CAIDA data is never committed (CAIDA Acceptable Use Agreement).
+`tests/test_data/` holds small hand-written test cases with known answers, used only to check correctness.
 
-## Detection rules (per device, per time window)
-- Scan: more than --scan new connections (new source -> destination pairs)
-- Flood: more than --flood flows
-An alert is correct if the device sent labeled attack flows in that window.
+## Tests
+```bash
+./run_tests              # 67 C++ unit tests (assert-style, no framework)
+python tests/run_tests.py   # 22 end-to-end tests of the real program and menu; writes results/test_results.md
+```
+
+## Repository layout
+| Folder | Contents |
+|---|---|
+| `core/` | All algorithms and data structures, traffic sources and parsers (C++) |
+| `cli/` | The `monitor` program: menu and commands |
+| `server/` | C++ REST and live-stream server (in progress, see `docs/ROADMAP.md`) |
+| `web/` | Browser front end: displays results only, no algorithms |
+| `tests/` | Unit tests, end-to-end tests, test data |
+| `scripts/` | Python data converters and figure scripts (data preparation only) |
+| `data/` | Dataset instructions and small samples (large datasets are not committed) |
+| `docs/` | Architecture, roadmap, figures |
+
+## References
+- Xia, J. et al. SketchSAGE: Enabling efficient IoT network intrusion detection based on graph neural networks. J. King Saud Univ. Comput. Inf. Sci. 38, 611 (2026).
+- Cormode, G., Muthukrishnan, S. An improved data stream summary: the count-min sketch and its applications. J. Algorithms 55(1), 2005.
+- Garcia, S. et al. An empirical comparison of botnet detection methods. Computers & Security 45, 2014 (CTU-13).
+- The CAIDA Anonymized Two-Way Traffic Packet Header Traces (2026), doi:10.21986/CAIDA.DATA.ANONYMIZED-2-WAY-TRAFFIC-HEADER-TRACE.

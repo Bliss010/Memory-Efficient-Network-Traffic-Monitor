@@ -1,10 +1,13 @@
-data/
+data/*
+!data/README.md
+!data/sample/
+build/
 results/features_*.csv
 results/tmp_*.csv
 results/dashboard_*.json
 monitor
 monitor.exe
 run_tests
-*.exe
+run_tests.exe
 *.o
 .vscode/

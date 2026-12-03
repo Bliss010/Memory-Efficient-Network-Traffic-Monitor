@@ -1,7 +1,6 @@
 // Unit tests for the Streaming Network Traffic Monitor engine.
 // Each CHECK prints PASS or FAIL; the program returns 1 if anything failed.
-// Build (from the repository root):
-//   g++ -std=c++17 -O2 -Isrc -o run_tests tests/test_engine.cpp src/engine.cpp src/export.cpp src/record.cpp src/exact_table.cpp src/min_heap.cpp src/bloom_filter.cpp src/count_min_sketch.cpp src/approx_topk.cpp src/hash.cpp src/decision_tree.cpp
+// Build: see the README (CMake, make, or build.ps1).
 // Run:  run_tests   (from the repository root, so tests/test_data/ is found)
 #include <fstream>
 #include <iostream>
@@ -16,6 +15,7 @@
 #include "export.h"
 #include "min_heap.h"
 #include "record.h"
+#include "traffic_source.h"
 
 static int passed = 0, failed = 0;
 #define CHECK(name, cond) do { if (cond) { passed++; std::cout << "PASS  " << name << "\n"; } \
@@ -248,6 +248,130 @@ int main() {
         std::remove("tests/tmp_tree.txt");
         DecisionTree empty;
         CHECK("Loading a missing model file fails", !loadTree(empty, "tests/no_model.txt"));
+    }
+
+
+    // ---------- traffic sources and line formats ----------
+    {
+        LineParser p(LineFormat::Auto);
+        Record rec;
+        CHECK("Auto format skips our CSV header", p.parse("timestamp,src_ip,dst_ip,dst_port,protocol,bytes,label", rec) == 0);
+        CHECK("Auto format reads a CSV record", p.parse("5.5,a,b,80,6,10,1", rec) == 1 && rec.src == "a" && rec.label == 1);
+        CHECK("Broken CSV line is reported as bad", p.parse("5.5,a,b", rec) == -1);
+    }
+    {
+        LineParser p(LineFormat::Auto);
+        Record rec;
+        p.parse("#separator \\x09", rec);
+        p.parse("#fields\tts\tuid\tid.orig_h\tid.orig_p\tid.resp_h\tid.resp_p\tproto\torig_bytes\tresp_bytes", rec);
+        int r = p.parse("1700000000.5\tC1\t10.0.0.1\t5555\t10.0.0.2\t443\ttcp\t100\t-", rec);
+        CHECK("Zeek conn.log: header detected and record read", p.format() == LineFormat::Zeek && r == 1 &&
+              rec.src == "10.0.0.1" && rec.dst == "10.0.0.2" && rec.dstPort == 443 && rec.protocol == 6 && rec.bytes == 100 && rec.label == 2);
+        CHECK("Zeek comment lines are not data", p.parse("#close\t2026-12-03", rec) == 0);
+        LineParser noHeader(LineFormat::Zeek);
+        CHECK("Zeek line without a #fields header is bad", noHeader.parse("1\tC\ta\t1\tb\t2\ttcp\t1\t1", rec) == -1);
+    }
+    {
+        LineParser p(LineFormat::Tshark);
+        Record rec;
+        CHECK("tshark TCP packet", p.parse("1700000000.1,1.1.1.1,2.2.2.2,443,,6,60", rec) == 1 && rec.dstPort == 443 && rec.protocol == 6 && rec.bytes == 60);
+        CHECK("tshark UDP packet uses the UDP port", p.parse("1700000000.2,1.1.1.1,2.2.2.2,,53,17,80", rec) == 1 && rec.dstPort == 53);
+        CHECK("tshark non-IP packet is skipped quietly", p.parse("1700000000.3,,,,,,42", rec) == 0);
+        CHECK("tshark line with a bad time is bad", p.parse("abc,1.1.1.1,2.2.2.2,443,,6,60", rec) == -1);
+    }
+    {
+        LineParser p(LineFormat::Auto);
+        Record rec;
+        p.parse("ts,te,td,sa,da,sp,dp,pr,flg,fwd,stos,ipkt,ibyt", rec);
+        int r = p.parse("2026-01-15 13:00:00.000,2026-01-15 13:00:01,1,172.16.0.5,10.0.0.9,5000,22,TCP,.A,0,0,4,300", rec);
+        CHECK("nfdump CSV: header detected, UTC date read", p.format() == LineFormat::Nfdump && r == 1 &&
+              rec.timestamp == 1768482000.0 && rec.dstPort == 22 && rec.protocol == 6 && rec.bytes == 300);
+        CHECK("nfdump summary line is not data", p.parse("Summary: total flows: 1", rec) == 0);
+    }
+    {
+        LineFormat f;
+        CHECK("Format names parse, unknown name is rejected", parseFormat("zeek", f) && f == LineFormat::Zeek && !parseFormat("pcap", f));
+        ReplaySource src(DATA + "tc01_small_known.csv", LineFormat::Auto, 0);
+        Record rec;
+        long n = 0;
+        while (src.next(rec)) n++;
+        CHECK("Replay source reads all 20 records of TC01", src.ok() && n == 20 && src.badLines == 0);
+        ReplaySource missing(DATA + "nofile.csv", LineFormat::Auto, 0);
+        CHECK("Replay source reports a missing file", !missing.ok());
+        std::istringstream in("timestamp,src_ip,dst_ip,dst_port,protocol,bytes,label\n1,a,b,80,6,1,0\nbroken\n");
+        StreamSource ss(in, LineFormat::Auto);
+        n = 0;
+        while (ss.next(rec)) n++;
+        CHECK("Stream source reads stdin-style input and counts bad lines", n == 1 && ss.badLines == 1);
+    }
+    {
+        // The live hook fires once per window, with that window's alerts, and live mode forgets old alerts.
+        EngineSettings s;
+        s.windowSeconds = 1000; s.scanThreshold = 50; s.floodThreshold = 1000000; s.keepHistory = false;
+        Engine e;
+        engineBegin(e, s);
+        int calls = 0;
+        size_t alertsSeen = 0;
+        e.onWindow = [&](const Engine& en, size_t ef, size_t) { calls++; alertsSeen += en.r.exactAlerts.size() - ef; };
+        ReplaySource src(DATA + "tc04_spike.csv", LineFormat::Auto, 0);
+        runSource(e, src);
+        CHECK("Live hook: called per window with the spike alert", calls == 1 && alertsSeen == 1);
+        CHECK("Live mode keeps no alert history", e.r.exactAlerts.empty() && e.r.windowList.empty());
+        engineFree(e);
+    }
+
+    // ---------- analyst filters ----------
+    {
+        IpNet n;
+        std::vector<IpNet> nets;
+        CHECK("Network 147.32.0.0/16 parses", parseIpNet("147.32.0.0/16", n) && n.mask == 0xFFFF0000u);
+        CHECK("Bad networks are rejected", !parseIpNet("147.32.0.0/40", n) && !parseIpNet("300.1.1.1/8", n) && !parseIpNet("abc", n));
+        CHECK("A list of networks parses", parseIpNets("147.32.0.0/16,10.0.0.0/8", nets) && nets.size() == 2);
+        CHECK("Inside / outside / IPv6 checks", inNetworks("147.32.84.165", nets) && inNetworks("10.9.9.9", nets) &&
+              !inNetworks("8.8.8.8", nets) && !inNetworks("2001::1", nets));
+        EngineSettings s;
+        s.windowSeconds = 1000; s.scanThreshold = 50; s.floodThreshold = 1000000;
+        EngineResults res;
+        parseIpNets("192.168.0.0/16", s.localNets);
+        runRecords(readAll("tc04_spike.csv"), s, res);
+        CHECK("Alerts outside the local network are dropped", res.exactAlerts.empty());
+        s.localNets.clear();
+        parseIpNets("10.0.0.0/8", s.localNets);
+        runRecords(readAll("tc04_spike.csv"), s, res);
+        CHECK("Alerts inside the local network are kept", res.exactAlerts.size() == 1);
+        s.localNets.clear();
+        s.minFlows = 1000;
+        runRecords(readAll("tc04_spike.csv"), s, res);
+        CHECK("Devices with too few flows are not alerted on", res.exactAlerts.empty());
+    }
+
+    // ---------- reorder buffer and allow-list ----------
+    {
+        std::istringstream in("timestamp,src_ip,dst_ip,dst_port,protocol,bytes,label\n"
+                              "3,a,b,80,6,1,0\n1,a,b,80,6,1,0\n2,a,b,80,6,1,0\n5,a,b,80,6,1,0\n4,a,b,80,6,1,0\n");
+        StreamSource raw(in, LineFormat::Auto);
+        ReorderSource sorted(raw, 3);
+        Record rec;
+        std::vector<double> got;
+        while (sorted.next(rec)) got.push_back(rec.timestamp);
+        CHECK("Reorder buffer (size 3) puts 3,1,2,5,4 back in order", got == std::vector<double>({1, 2, 3, 4, 5}));
+
+        EngineSettings s;
+        s.keepHistory = true;
+        Engine e;
+        engineBegin(e, s);
+        std::istringstream in2("timestamp,src_ip,dst_ip,dst_port,protocol,bytes,label\n3,a,b,80,6,1,0\n1,a,b,80,6,1,0\n2,a,b,80,6,1,0\n");
+        StreamSource raw2(in2, LineFormat::Auto);
+        runSource(e, raw2);
+        CHECK("Out-of-order records are counted (in 3,1,2 only 1 is earlier than the one before it)", e.r.outOfOrder == 1);
+        engineFree(e);
+
+        EngineSettings a;
+        a.windowSeconds = 1000; a.scanThreshold = 50; a.floodThreshold = 1000000;
+        a.allowList.push_back("10.0.0.99");
+        EngineResults res;
+        runRecords(readAll("tc04_spike.csv"), a, res);
+        CHECK("Allow-listed device is never alerted on", res.exactAlerts.empty());
     }
 
     std::cout << "\n" << passed << " passed, " << failed << " failed\n";

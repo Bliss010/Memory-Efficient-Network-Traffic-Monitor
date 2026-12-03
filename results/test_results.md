@@ -1,6 +1,6 @@
 # Test results
 
-C++ unit tests (tests/test_engine.cpp): **49 passed, 0 failed**
+C++ unit tests (tests/test_engine.cpp): **67 passed, 0 failed**
 
 | Test | Algorithm or feature | Expected result | Actual result | Pass/Fail |
 |---|---|---|---|---|
