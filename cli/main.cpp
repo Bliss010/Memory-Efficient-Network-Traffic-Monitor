@@ -7,9 +7,16 @@
 //   monitor train F.csv [F2.csv] --side exact|approx --out tree.txt [--depth N --weight W --threshold T]
 //   monitor test F.csv --model tree.txt      -> precision, recall, F1, hosts caught
 //   monitor mlsweep TEST.csv TRAIN.csv [...] -> detection vs. sketch memory (16 KB to 4 MB)
+//   monitor stream FILE [--source replay|follow] [--format auto|csv|zeek|tshark|nfdump] [--speed X]
+//   tshark ... | monitor stream --source stdin --format tshark   -> live console monitor
+//   Analyst filters: --local-net 147.32.0.0/16[,10.0.0.0/8] --min-flows 3 --allow 1.2.3.4,5.6.7.8 (or --allow @file)
+//   Out-of-order capture timestamps: --reorder 100000 (min-heap reorder buffer)
 // Options: --mem KB --scan N --flood N --window SEC --bloom never|reset|rotate --k N --runs N --out PATH
 //          --model-exact tree_exact.txt --model-approx tree_approx.txt  (run: alerts from decision trees)
+#include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <memory>
 #include <cstdio>
 #include <cmath>
 #include <fstream>
@@ -18,6 +25,7 @@
 #include <string>
 #include <vector>
 #include "engine.h"
+#include "traffic_source.h"
 #include "export.h"
 #include "decision_tree.h"
 #include "exact_table.h"
@@ -60,6 +68,10 @@ static int optDepth = 6;
 static double optWeight = 10;
 static float optThreshold = -1;   // -1 = keep the model's own setting
 static std::string optModelExact, optModelApprox;
+static std::string optSource = "replay", optFormat = "auto";
+static double optSpeed = 0;
+static bool optFromEnd = false;
+static long optReorder = 0;
 
 static bool parseOptions(int argc, char** argv, int start, EngineSettings& s, std::vector<std::string>& files,
                          int& runs, std::string& outPath) {
@@ -78,6 +90,33 @@ static bool parseOptions(int argc, char** argv, int start, EngineSettings& s, st
             else if (a == "--side" && next(v)) optSide = v;
             else if (a == "--model" && next(v)) optModel = v;
             else if (a == "--model-exact" && next(v)) optModelExact = v;
+            else if (a == "--source" && next(v)) optSource = v;
+            else if (a == "--format" && next(v)) optFormat = v;
+            else if (a == "--speed" && next(v)) optSpeed = std::stod(v);
+            else if (a == "--from-end") optFromEnd = true;
+            else if (a == "--local-net" && next(v)) { if (!parseIpNets(v, s.localNets)) return false; }
+            else if (a == "--min-flows" && next(v)) s.minFlows = std::stol(v);
+            else if (a == "--reorder" && next(v)) optReorder = std::stol(v);
+            else if (a == "--allow" && next(v)) {
+                if (!v.empty() && v[0] == '@') {                 // @file: one IP per line
+                    std::ifstream af(v.substr(1));
+                    if (!af) return false;
+                    std::string ip;
+                    while (std::getline(af, ip)) {
+                        if (!ip.empty() && ip.back() == '\r') ip.pop_back();
+                        if (!ip.empty() && ip[0] != '#') s.allowList.push_back(ip);
+                    }
+                } else {
+                    size_t st = 0;
+                    while (st <= v.size()) {
+                        size_t cm = v.find(',', st);
+                        std::string ip = v.substr(st, cm == std::string::npos ? std::string::npos : cm - st);
+                        if (!ip.empty()) s.allowList.push_back(ip);
+                        if (cm == std::string::npos) break;
+                        st = cm + 1;
+                    }
+                }
+            }
             else if (a == "--model-approx" && next(v)) optModelApprox = v;
             else if (a == "--depth" && next(v)) optDepth = std::stoi(v);
             else if (a == "--weight" && next(v)) optWeight = std::stod(v);
@@ -409,6 +448,99 @@ static int commandMlSweep(EngineSettings base, const std::vector<std::string>& f
     return 0;
 }
 
+
+// ---------- monitor stream: live console monitor ----------
+static std::string clockTime(double ts, bool millis = false) {
+    long t = static_cast<long>(ts);
+    char buf[24];
+    if (millis)
+        std::snprintf(buf, sizeof(buf), "%02ld:%02ld:%02ld.%03ld", (t / 3600) % 24, (t / 60) % 60, t % 60,
+                      static_cast<long>((ts - t) * 1000 + 0.5) % 1000);
+    else
+        std::snprintf(buf, sizeof(buf), "%02ld:%02ld:%02ld", (t / 3600) % 24, (t / 60) % 60, t % 60);
+    return buf;
+}
+
+static int commandStream(EngineSettings s, const std::vector<std::string>& files) {
+    LineFormat fmt;
+    if (!parseFormat(optFormat, fmt)) { std::cerr << "Unknown --format (use auto, csv, zeek, tshark, nfdump)\n"; return 1; }
+    if (optSource != "stdin" && files.size() != 1) {
+        std::cerr << "Usage: monitor stream FILE [--source replay|follow] [--format F] [--speed X]\n"
+                     "       tshark ... | monitor stream --source stdin --format tshark\n";
+        return 1;
+    }
+    DecisionTree treeE, treeA;
+    if (!optModelExact.empty()) {
+        if (!loadTree(treeE, optModelExact) || treeE.side != "exact") { std::cerr << "Could not read exact model " << optModelExact << "\n"; return 1; }
+        s.treeExact = &treeE;
+    }
+    if (!optModelApprox.empty()) {
+        if (!loadTree(treeA, optModelApprox) || treeA.side != "approx") { std::cerr << "Could not read approx model " << optModelApprox << "\n"; return 1; }
+        s.treeApprox = &treeA;
+    }
+    std::unique_ptr<TrafficSource> src;
+    if (optSource == "replay") {
+        auto r = std::make_unique<ReplaySource>(files[0], fmt, optSpeed);
+        if (!r->ok()) { std::cerr << "File not found: " << files[0] << "\n"; return 1; }
+        src = std::move(r);
+    } else if (optSource == "follow") {
+        auto r = std::make_unique<FollowSource>(files[0], fmt, nullptr, !optFromEnd);
+        if (!r->ok()) { std::cerr << "File not found: " << files[0] << "\n"; return 1; }
+        src = std::move(r);
+    } else if (optSource == "stdin") {
+        src = std::make_unique<StreamSource>(std::cin, fmt);
+    } else { std::cerr << "Unknown --source (use replay, follow, stdin)\n"; return 1; }
+
+    std::unique_ptr<ReorderSource> reorder;
+    TrafficSource* feed = src.get();
+    if (optReorder > 1) { reorder = std::make_unique<ReorderSource>(*src, static_cast<size_t>(optReorder)); feed = reorder.get(); }
+
+    s.keepHistory = false;
+    Engine e;
+    if (!engineBegin(e, s)) { std::cerr << "Invalid settings\n"; return 1; }
+    std::cout << "Live monitor: " << feed->describe() << ", window " << s.windowSeconds << " s, sketch memory "
+              << s.memoryKB << " KB, alerts from " << (s.treeExact || s.treeApprox ? "decision trees" : "thresholds")
+              << (s.localNets.empty() ? std::string("") : std::string(", alerts only inside the local network"))
+              << (s.minFlows > 1 ? ", at least " + std::to_string(s.minFlows) + " flows per device" : std::string(""))
+              << (s.allowList.empty() ? std::string("") : ", " + std::to_string(s.allowList.size()) + " allowed devices")
+              << ". Ctrl+C to stop.\n\n";
+    e.onWindow = [&](const Engine& en, size_t ef, size_t af) {
+        const WindowSummary& w = en.r.windowList.back();
+        std::cout << "[" << clockTime(w.start, en.s.windowSeconds < 1) << "] window " << w.index << ": " << w.flows << " flows";
+        if (w.attackFlows) std::cout << " (" << w.attackFlows << " labeled attack)";
+        std::cout << " | alerts exact " << (en.r.exactAlerts.size() - ef) << ", sketch " << (en.r.approxAlerts.size() - af);
+        if (en.s.runApprox) {
+            char fillText[16];
+            std::snprintf(fillText, sizeof(fillText), "%.1f", 100 * w.bloomFill);
+            std::cout << " | Bloom " << fillText << "% full";
+        }
+        std::cout << "\n";
+        // Most important first: labeled infected hosts, then the largest values.
+        std::vector<const Alert*> order;
+        for (size_t i = af; i < en.r.approxAlerts.size(); i++) order.push_back(&en.r.approxAlerts[i]);
+        std::sort(order.begin(), order.end(), [](const Alert* x, const Alert* y) {
+            if (x->isAttacker != y->isAttacker) return x->isAttacker;
+            return x->value > y->value;
+        });
+        int shown = 0;
+        for (size_t i = 0; i < order.size() && shown < 5; i++, shown++) {
+            const Alert& a = *order[i];
+            std::cout << "    ALERT " << a.ip << "  (" << a.reason << ", " << a.value << ")"
+                      << (a.isAttacker ? "  [labeled infected]" : "") << "\n";
+        }
+        if (en.r.approxAlerts.size() - af > 5) std::cout << "    ... and " << (en.r.approxAlerts.size() - af - 5) << " more\n";
+        std::cout << std::flush;
+    };
+    long n = runSource(e, *feed);
+    std::cout << "\nStream ended: " << n << " records, " << feed->badLines << " bad lines skipped, " << e.r.windows
+              << " windows, " << e.r.outOfOrder << " records out of time order.\n";
+    if (e.r.totalAttackers > 0)
+        std::cout << "Infected hosts caught: exact " << e.r.exact.hostsCaught << "/" << e.r.totalAttackers
+                  << ", sketch " << e.r.approx.hostsCaught << "/" << e.r.totalAttackers << "\n";
+    engineFree(e);
+    return 0;
+}
+
 // ---------- menu ----------
 static void showMenu() {
     std::cout << "\n===== Streaming Network Traffic Monitor =====\n"
@@ -496,6 +628,7 @@ int main(int argc, char** argv) {
     std::string outPath;
     if (!parseOptions(argc, argv, 2, s, files, runs, outPath)) { std::cerr << "Invalid options.\n"; return 1; }
     if (cmd == "run") return commandRun(s, files, outPath);
+    if (cmd == "stream") return commandStream(s, files);
     if (cmd == "bench") return commandBench(s, files, runs, outPath);
     if (cmd == "sweep") return commandSweep(s, files);
     if (cmd == "features") return commandFeatures(s, files, outPath);

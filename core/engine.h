@@ -1,6 +1,7 @@
 #ifndef ENGINE_H
 #define ENGINE_H
 
+#include <functional>
 #include <ostream>
 #include <string>
 #include <vector>
@@ -11,6 +12,18 @@
 #include "approx_topk.h"
 #include "bloom_filter.h"
 #include "decision_tree.h"
+
+// An IPv4 network such as 147.32.0.0/16 ("home network" in tools like Zeek and Snort).
+struct IpNet {
+    unsigned int address = 0;
+    unsigned int mask = 0;
+};
+// Parses "a.b.c.d/len" (or a single address). Returns false if the text is not a valid IPv4 network.
+bool parseIpNet(const std::string& text, IpNet& out);
+// Parses a comma-separated list of networks.
+bool parseIpNets(const std::string& text, std::vector<IpNet>& out);
+// True if ip is an IPv4 address inside one of the networks.
+bool inNetworks(const std::string& ip, const std::vector<IpNet>& nets);
 
 // How the Bloom filter is reset between time windows.
 enum BloomMode { BLOOM_NEVER = 0, BLOOM_RESET = 1, BLOOM_ROTATE = 2 };
@@ -28,6 +41,11 @@ struct EngineSettings {
     int bloomMode = BLOOM_ROTATE;
     int candidates = 64;           // size of the approximate per-window candidate lists
     std::ostream* featuresOut = nullptr;   // if set, one feature row per device per window
+    // Analyst filters (both off by default, so research results are unchanged):
+    std::vector<IpNet> localNets;          // if not empty, only devices inside these networks can be alerted on
+    long minFlows = 1;                     // a device needs at least this many flows in a window to be alerted on
+    std::vector<std::string> allowList;    // known devices (servers, scanners we run) that are never alerted on
+    bool keepHistory = true;               // false for live monitoring: forget each window's alerts after the hook
     const DecisionTree* treeExact = nullptr;    // if set, alerts come from these trees instead of thresholds
     const DecisionTree* treeApprox = nullptr;
 };
@@ -63,6 +81,7 @@ struct Detection {
 
 struct EngineResults {
     long records = 0;
+    long outOfOrder = 0;                // records with a timestamp earlier than one already seen
     long attackFlows = 0;
     int totalAttackers = 0;
     long windows = 0;
@@ -89,6 +108,8 @@ struct Engine {
     EngineResults r;
     bool started = false;
     double windowStart = 0;
+    double latestTime = 0;
+    ExactTable allowed;
     long windowIndex = 0;
     long windowFlows = 0, windowAttackFlows = 0;
     // exact side
@@ -99,6 +120,9 @@ struct Engine {
     BloomFilter bloomA, bloomB, bloomPorts;
     BloomFilter* bloomCur = nullptr;
     BloomFilter* bloomPrev = nullptr;
+    // Live hook: called when a window closes, before its per-window tables are cleared.
+    // exactFrom / approxFrom index the first alert of this window in r.exactAlerts / r.approxAlerts.
+    std::function<void(const Engine&, size_t exactFrom, size_t approxFrom)> onWindow;
     // ground truth and bookkeeping
     ExactTable winAttackers, winNormal, allAttackers, alertedE, alertedA, caughtE, caughtA, falseE, falseA;
 };
@@ -116,5 +140,10 @@ bool runFile(const std::string& path, const EngineSettings& s, EngineResults& ou
 // Loads all records (used by the benchmark so file reading is not timed).
 bool loadRecords(const std::string& path, std::vector<Record>& recs, long& badLines);
 void runRecords(const std::vector<Record>& recs, const EngineSettings& s, EngineResults& out);
+
+class TrafficSource;
+// Streams any traffic source (replay, follow, stdin) through an engine that the caller set up.
+// Returns the number of records processed.
+long runSource(Engine& e, TrafficSource& src);
 
 #endif

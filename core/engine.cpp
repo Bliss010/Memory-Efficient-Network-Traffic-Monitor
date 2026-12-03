@@ -1,5 +1,6 @@
 #include "engine.h"
 #include "min_heap.h"
+#include "traffic_source.h"
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -26,6 +27,9 @@ bool engineBegin(Engine& e, const EngineSettings& s) {
                             &e.winPortCount, &e.winAttackers, &e.winNormal, &e.allAttackers, &e.alertedE,
                             &e.alertedA, &e.caughtE, &e.caughtA, &e.falseE, &e.falseA};
     for (ExactTable* t : tables) tableInit(*t, 1024);
+    tableInit(e.allowed, 64);
+    for (const std::string& ip : s.allowList) hashUpdate(e.allowed, ip);
+    e.latestTime = 0;
 
     if (s.runApprox) {
         // Memory split of the budget: 40% connection Bloom filter(s), 20% device sketch,
@@ -55,8 +59,77 @@ bool engineBegin(Engine& e, const EngineSettings& s) {
 }
 
 // Adds an alert once per device per window (merging the two reasons).
+static bool parseIpv4(const std::string& s, unsigned int& out) {
+    unsigned int parts[4];
+    int count = 0;
+    long value = -1;
+    for (size_t i = 0; i <= s.size(); i++) {
+        char c = i < s.size() ? s[i] : '.';
+        if (c >= '0' && c <= '9') {
+            value = (value < 0 ? 0 : value) * 10 + (c - '0');
+            if (value > 255) return false;
+        } else if (c == '.') {
+            if (value < 0 || count == 4) return false;
+            parts[count++] = static_cast<unsigned int>(value);
+            value = -1;
+        } else {
+            return false;
+        }
+    }
+    if (count != 4) return false;
+    out = (parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3];
+    return true;
+}
+
+bool parseIpNet(const std::string& text, IpNet& out) {
+    size_t slash = text.find('/');
+    std::string addr = text.substr(0, slash);
+    int len = 32;
+    if (slash != std::string::npos) {
+        std::string l = text.substr(slash + 1);
+        if (l.empty() || l.size() > 2) return false;
+        for (char c : l) if (c < '0' || c > '9') return false;
+        len = std::stoi(l);
+        if (len > 32) return false;
+    }
+    unsigned int a;
+    if (!parseIpv4(addr, a)) return false;
+    out.mask = len == 0 ? 0u : (0xFFFFFFFFu << (32 - len));
+    out.address = a & out.mask;
+    return true;
+}
+
+bool parseIpNets(const std::string& text, std::vector<IpNet>& out) {
+    size_t start = 0;
+    while (start <= text.size()) {
+        size_t comma = text.find(',', start);
+        std::string item = text.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+        IpNet n;
+        if (!parseIpNet(item, n)) return false;
+        out.push_back(n);
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    return !out.empty();
+}
+
+bool inNetworks(const std::string& ip, const std::vector<IpNet>& nets) {
+    unsigned int a;
+    if (!parseIpv4(ip, a)) return false;
+    for (const IpNet& n : nets)
+        if ((a & n.mask) == n.address) return true;
+    return false;
+}
+
 static void addAlert(Engine& e, std::vector<Alert>& list, ExactTable& alerted,
                      const std::string& ip, const std::string& reason, long value) {
+    // Analyst filters: only devices on the monitored network, with enough traffic to judge.
+    if (!e.s.localNets.empty() && !inNetworks(ip, e.s.localNets)) return;
+    if (e.allowed.size > 0 && hashCount(e.allowed, ip) > 0) return;
+    if (e.s.minFlows > 1) {
+        long flows = e.s.runExact ? hashCount(e.winFlows, ip) : static_cast<long>(cmsEstimate(e.cmsWinFlows, ip));
+        if (flows < e.s.minFlows) return;
+    }
     long index = hashCount(alerted, ip);
     if (index > 0) {
         Alert& a = list[index - 1];
@@ -109,8 +182,7 @@ static void closeWindow(Engine& e) {
                 if (e.candFlows.items[i].count > e.s.floodThreshold)
                     addAlert(e, e.r.approxAlerts, e.alertedA, e.candFlows.items[i].ip, "flood",
                              e.candFlows.items[i].count);
-            w.bloomFill = bloomFillRatio(*e.bloomCur);
-        }
+            }
     }
 
     if (e.s.evaluate) {
@@ -127,6 +199,7 @@ static void closeWindow(Engine& e) {
         if (e.s.runExact) score(e.r.exactAlerts, exactStart, e.r.exact, e.caughtE, e.falseE, w.exactAlerts, w.exactCorrect);
         if (e.s.runApprox) score(e.r.approxAlerts, approxStart, e.r.approx, e.caughtA, e.falseA, w.approxAlerts, w.approxCorrect);
     }
+    if (e.s.runApprox) w.bloomFill = bloomFillRatio(*e.bloomCur);   // how full the current filter is
     e.r.windowList.push_back(w);
 
     // One feature row per device seen in this window (exact values and sketch estimates)
@@ -145,6 +218,8 @@ static void closeWindow(Engine& e) {
             o << '\n';
         });
     }
+
+    if (e.onWindow) e.onWindow(e, exactStart, approxStart);
 
     if (e.s.runExact) {
         size_t bytes = tableMemoryBytes(e.devices) + tableMemoryBytes(e.pairs) +
@@ -181,18 +256,28 @@ static void closeWindow(Engine& e) {
     tableClear(e.alertedA);
     e.windowFlows = e.windowAttackFlows = 0;
     e.windowIndex++;
+    if (!e.s.keepHistory) {                 // live mode: memory must not grow with alerts
+        e.r.windowList.clear();
+        e.r.exactAlerts.clear();
+        e.r.approxAlerts.clear();
+    }
 }
 
 void engineProcess(Engine& e, const Record& rec) {
     if (!e.started) {
         e.windowStart = std::floor(rec.timestamp);
+        e.latestTime = rec.timestamp;
         e.started = true;
     }
+    if (rec.timestamp < e.latestTime) e.r.outOfOrder++;     // earlier than the record just before it
+    e.latestTime = rec.timestamp;
     if (rec.timestamp >= e.windowStart + e.s.windowSeconds) {
-        closeWindow(e);
+        if (e.windowFlows > 0) closeWindow(e);              // never close a window that has no records
         double gap = rec.timestamp - e.windowStart;
         long skip = static_cast<long>(gap / e.s.windowSeconds);   // jump over empty time
+        if (skip < 1) skip = 1;                             // rounding can make gap / window just under 1
         e.windowStart += skip * e.s.windowSeconds;
+        while (rec.timestamp >= e.windowStart + e.s.windowSeconds) e.windowStart += e.s.windowSeconds;
     }
 
     e.r.records++;
@@ -303,6 +388,7 @@ void engineFree(Engine& e) {
                             &e.winPortCount, &e.winAttackers, &e.winNormal, &e.allAttackers, &e.alertedE,
                             &e.alertedA, &e.caughtE, &e.caughtA, &e.falseE, &e.falseA};
     for (ExactTable* t : tables) tableFree(*t);
+    tableFree(e.allowed);
     cmsFree(e.cmsDevices); cmsFree(e.cmsWinNew); cmsFree(e.cmsWinFlows); cmsFree(e.cmsWinBytes); cmsFree(e.cmsWinPorts);
     bloomFree(e.bloomPorts);
     topkFree(e.topDevices); topkFree(e.candNew); topkFree(e.candFlows);
@@ -357,4 +443,17 @@ void runRecords(const std::vector<Record>& recs, const EngineSettings& s, Engine
     e.r.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     out = e.r;
     engineFree(e);
+}
+
+long runSource(Engine& e, TrafficSource& src) {
+    Record rec;
+    long n = 0;
+    auto t0 = std::chrono::steady_clock::now();
+    while (src.next(rec)) {
+        engineProcess(e, rec);
+        n++;
+    }
+    engineEnd(e);
+    e.r.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    return n;
 }

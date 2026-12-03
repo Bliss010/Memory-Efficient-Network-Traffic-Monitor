@@ -1,6 +1,10 @@
 import argparse, csv, sys
 from datetime import datetime, timezone
 
+# TII-SSRC-23 (CICFlowMeter format) -> our CSV, sorted by time.
+# label = 1 if Label is not "Benign".
+# Usage: python tools\tii_to_csv.py data\tiissrc23\data.csv data\tiissrc23\tii.csv [--every 2]
+
 def to_epoch(text):
     for fmt in ("%d/%m/%Y %I:%M:%S %p", "%d/%m/%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S"):
         try:
@@ -61,6 +65,6 @@ def convert(in_path, out_path, every):
 p = argparse.ArgumentParser()
 p.add_argument("input")
 p.add_argument("output")
-p.add_argument("--every", type=int, default=1)
+p.add_argument("--every", type=int, default=1, help="keep every Nth row (2 = half the file)")
 a = p.parse_args()
 convert(a.input, a.output, a.every)
