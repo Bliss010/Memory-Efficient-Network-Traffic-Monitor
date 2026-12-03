@@ -1,6 +1,7 @@
 # REST API and live stream
 
-Start the server from the repository root: `monitor-server [--host 127.0.0.1] [--port 8080] [--root .]`.
+Start the server from the repository root: `monitor-server [--host 127.0.0.1] [--port 8080] [--root .] [--no-open]`.
+It opens the analyst console in the browser unless `--no-open` is given or `PORT` is set (hosting).
 It serves `web/` at `/` and the API at `/api/...`. It listens on this computer only unless `--host 0.0.0.0` is given.
 Every response is JSON; errors are `{"error": "..."}` with status 400 (bad input), 404 (not found),
 405 (wrong method) or 409 (a session is already running).
@@ -26,13 +27,13 @@ Datasets are referred to by their path under `data/` as listed by `/api/datasets
 | Method and path | What it does |
 |---|---|
 | `GET /api/health` | Server is up; whether a session is running |
-| `GET /api/datasets` | Datasets under `data/`: id, kind (ctu13, caida), size, labeled |
+| `GET /api/datasets` | Datasets under `data/`: id, kind (ctu13, caida, other), size, labeled, format (csv, zeek, nfdump, unknown), usable |
 | `GET /api/models` | Trained trees under `models/` |
 | `POST /api/session/start` | Start a live session (parameters above) |
 | `POST /api/session/stop` | Stop it |
-| `GET /api/status` | Live health: records, records per second, windows, memory exact vs sketch, Bloom fill, hosts caught, settings |
+| `GET /api/status` | Live health: records, records per second, windows, memory exact vs sketch, Bloom fill, hosts caught, settings, and `algorithms`: the structures in use with their live parameters (hash table devices, buckets and load; Count-Min rows and width; Bloom bits, hashes, mode and fill; tree nodes and depth, or the thresholds) |
 | `GET /api/stream?since=ID` | Server-sent events: `status`, `start`, `window` (every window: counts, alerts, top talkers, memory), `end` |
-| `GET /api/alerts?limit=200&status=new` | Alert log, newest first (status: new, acknowledged, false-alarm) |
+| `GET /api/alerts?limit=200&status=new` | Alert log, newest first (status: new, acknowledged, false-alarm). Each alert carries its evidence from the side that raised it: `flows`, `newConnections`, `ports`, `bytes` in that window |
 | `POST /api/alerts/status?id=7&status=acknowledged` | Analyst action on one alert |
 | `GET /api/allow`, `POST /api/allow?ip=A&allowed=1` | Allow-list: never alert on these devices (applies immediately) |
 | `GET /api/device?ip=A` | Exact and sketch counts (total and this window), local or allowed, alert history |
