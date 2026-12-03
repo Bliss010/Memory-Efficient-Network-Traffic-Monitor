@@ -1,0 +1,665 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sketch-Radar · Live</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2064%2064%22%20role%3D%22img%22%20aria-label%3D%22Sketch-Radar%20logo%22%3E%20%20%3Ccircle%20cx%3D%2232%22%20cy%3D%2232%22%20r%3D%2231%22%20fill%3D%22%2314233A%22/%3E%20%20%3Ccircle%20cx%3D%2232%22%20cy%3D%2232%22%20r%3D%2221.5%22%20fill%3D%22none%22%20stroke%3D%22%232BB3A3%22%20stroke-width%3D%221.6%22%20opacity%3D%220.6%22/%3E%20%20%3Ccircle%20cx%3D%2232%22%20cy%3D%2232%22%20r%3D%2211%22%20fill%3D%22none%22%20stroke%3D%22%232BB3A3%22%20stroke-width%3D%221.6%22%20opacity%3D%220.6%22/%3E%20%20%3Cpath%20d%3D%22M32%2032%20L32%203.5%20A28.5%2028.5%200%200%201%2056.68%2017.75%20Z%22%20fill%3D%22%230C8577%22/%3E%20%20%3Cline%20x1%3D%2232%22%20y1%3D%2232%22%20x2%3D%2256.68%22%20y2%3D%2217.75%22%20stroke%3D%22%23CFF3EE%22%20stroke-width%3D%222.6%22%20stroke-linecap%3D%22round%22/%3E%20%20%3Ccircle%20cx%3D%2232%22%20cy%3D%2232%22%20r%3D%223%22%20fill%3D%22%23CFF3EE%22/%3E%20%20%3Ccircle%20cx%3D%2246.7%22%20cy%3D%2211.3%22%20r%3D%224.4%22%20fill%3D%22%23E5534B%22/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);
+--bg:#FFFFFF;--soft:#F4F7FA;--ink:#14233A;--muted:#596A80;--rule:#DCE3EB;
+--exact:#2F4B7C;--sketch:#0C8577;--attack:#C8443A;--warn:#B7791F;--ok:#2E7D4F;color-scheme:light}
+*,*::before,*::after{box-sizing:inherit}
+[hidden]{display:none!important}
+html{height:100%}
+body{margin:0;min-height:100%;background:var(--soft);color:var(--ink);font:14px/1.5 "IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:10;background:#fff}
+h1,h2,h3{font-family:"IBM Plex Sans Condensed","IBM Plex Sans",system-ui,sans-serif;font-weight:600;margin:0}
+h2{font-size:16px}
+.mono{font-family:"IBM Plex Mono",ui-monospace,Consolas,monospace;font-size:13px}
+a{color:var(--exact)}
+button,select,input{font:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--sketch);outline-offset:2px}
+
+.top{position:sticky;top:env(safe-area-inset-top,0px);z-index:20;background:#fff;border-bottom:1px solid var(--rule)}
+.top .in{display:flex;align-items:center;gap:14px;height:62px;padding:0 20px;max-width:1500px;margin:0 auto}
+.brand{display:inline-flex;align-items:center;gap:10px;font-family:"IBM Plex Sans Condensed",sans-serif;font-weight:600;font-size:20px;letter-spacing:.01em;white-space:nowrap;color:var(--ink);text-decoration:none}
+.brand .logo{display:block;flex:none}
+.live-badge{display:inline-flex;align-items:center;gap:7px;padding:4px 11px 4px 9px;border-radius:999px;font-size:13px;font-weight:600;letter-spacing:.02em;border:1px solid var(--rule);color:var(--muted);background:#fff;white-space:nowrap}
+.live-dot{width:9px;height:9px;border-radius:50%;background:#9AA8B9}
+.live-badge.on{color:#1E6B3F;background:#EAF6EE;border-color:#BFE3CB}
+.live-badge.on .live-dot{background:#22A55A;box-shadow:0 0 0 3px rgba(34,165,90,.22),0 0 8px rgba(34,165,90,.65)}
+.live-badge.on.running .live-dot{animation:pulse 1.6s ease-in-out infinite}
+.live-badge.off{color:#9B2C22;background:#FDF0EE;border-color:#F2C6C0}
+.live-badge.off .live-dot{background:var(--attack)}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 3px rgba(34,165,90,.22),0 0 6px rgba(34,165,90,.5)}50%{box-shadow:0 0 0 6px rgba(34,165,90,.08),0 0 12px rgba(34,165,90,.85)}}
+@media (prefers-reduced-motion:reduce){.live-badge.on.running .live-dot{animation:none}}
+.navbtn{display:inline-flex;align-items:center;gap:7px;padding:7px 14px;border-radius:8px;background:var(--ink);color:#fff!important;font-size:14px;font-weight:500;text-decoration:none;white-space:nowrap;border:1px solid var(--ink)}
+.navbtn:hover{background:#22385A}
+.brand small{color:var(--muted);font-weight:500;margin-left:8px;font-size:14px}
+.pill{display:inline-flex;align-items:center;gap:7px;padding:4px 11px;border-radius:999px;font-size:13px;border:1px solid var(--rule);background:#fff;white-space:nowrap}
+.dot{width:8px;height:8px;border-radius:50%;background:#9AA8B9}
+.pill.live .dot{background:var(--ok);box-shadow:0 0 0 3px rgba(46,125,79,.18)}
+.pill.down .dot{background:var(--attack)}
+.spacer{flex:1}
+.top a{font-size:14px;text-decoration:none;white-space:nowrap}
+@media (max-width:760px){
+  .top .in{flex-wrap:wrap;height:auto;padding:10px 14px;gap:8px 10px}
+  .brand small{display:none}
+  .top .spacer{display:none}
+  .page{padding:14px 12px 32px}
+  .talkers{grid-template-columns:minmax(0,1fr)}
+}
+
+.page{max-width:1500px;margin:0 auto;padding:18px 20px 40px;display:grid;grid-template-columns:300px minmax(0,1fr);gap:18px}
+@media (max-width:1000px){.page{grid-template-columns:minmax(0,1fr)}}
+.card{background:#fff;border:1px solid var(--rule);border-radius:12px;padding:16px;min-width:0}
+.card h2{margin-bottom:10px}
+.side{display:flex;flex-direction:column;gap:18px}
+.main{display:flex;flex-direction:column;gap:18px;min-width:0}
+
+.field{display:flex;flex-direction:column;gap:4px;margin-bottom:11px}
+.field label{font-size:12.5px;color:var(--muted);font-weight:500}
+.field select,.field input{border:1px solid var(--rule);border-radius:8px;padding:7px 9px;background:#fff;color:var(--ink);width:100%}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.seg{display:flex;border:1px solid var(--rule);border-radius:8px;overflow:hidden}
+.seg button{flex:1;border:0;background:#fff;padding:7px 4px;font-size:13px;color:var(--ink);border-right:1px solid var(--rule)}
+.seg button:last-child{border-right:0}
+.seg button[aria-pressed="true"]{background:var(--ink);color:#fff}
+.presets{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+.chip{border:1px solid var(--rule);background:var(--soft);border-radius:999px;padding:4px 10px;font-size:12.5px;color:var(--ink)}
+.btns{display:flex;gap:8px;margin-top:4px}
+.btn{border:1px solid var(--ink);background:var(--ink);color:#fff;border-radius:8px;padding:8px 14px;font-weight:500}
+.btn.ghost{background:#fff;color:var(--ink)}
+.btn.danger{background:#fff;color:var(--attack);border-color:var(--attack)}
+.btn[disabled]{opacity:.45;cursor:not-allowed}
+.msg{font-size:13px;margin-top:8px;min-height:18px}
+.msg.err{color:var(--attack)}
+.hint{color:var(--muted);font-size:12.5px}
+
+.health{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.stat{background:#fff;border:1px solid var(--rule);border-radius:12px;padding:12px 14px}
+.stat .v{font-family:"IBM Plex Sans Condensed",sans-serif;font-size:24px;font-weight:600;line-height:1.15}
+.stat .l{color:var(--muted);font-size:12.5px}
+.stat.warn{border-color:var(--warn);background:#FFF8EA}
+.stat.bad{border-color:var(--attack);background:#FDF0EE}
+.gauge{height:6px;border-radius:3px;background:#E6ECF2;margin-top:6px;overflow:hidden}
+.gauge i{display:block;height:100%;width:0;background:var(--sketch);transition:width .3s}
+.stat.warn .gauge i{background:var(--warn)}
+.memrow{display:flex;align-items:baseline;gap:6px}
+.memrow .x{color:var(--muted);font-size:12.5px}
+
+.chartbox{position:relative;height:230px}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
+.toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+.toolbar select{border:1px solid var(--rule);border-radius:8px;padding:5px 8px;background:#fff}
+.toolbar label{font-size:13px;color:var(--muted);display:flex;align-items:center;gap:6px}
+.scroll{overflow:auto}
+.feed{max-height:430px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--rule);white-space:nowrap}
+th{color:var(--muted);font-weight:500;position:sticky;top:0;background:#fff;z-index:1}
+td.n,th.n{text-align:right}
+tr.new-row{animation:flash 1.4s ease-out}
+@keyframes flash{from{background:#E3F4F1}to{background:transparent}}
+@media (prefers-reduced-motion:reduce){tr.new-row{animation:none}.gauge i{transition:none}}
+.ipbtn{border:0;background:none;padding:0;color:var(--exact);text-decoration:underline;font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:13px}
+.tag{display:inline-block;font-size:11.5px;padding:1px 8px;border-radius:999px;border:1px solid currentColor;white-space:nowrap}
+.tag.inf{color:var(--attack)}.tag.unv{color:var(--muted)}.tag.ok{color:var(--ok)}
+.tag.s-new{color:var(--exact)}.tag.s-acknowledged{color:var(--ok)}.tag.s-false-alarm{color:var(--warn)}
+.side-e{color:var(--exact);font-weight:500}.side-s{color:var(--sketch);font-weight:500}
+.act{display:flex;gap:4px}
+.act button{border:1px solid var(--rule);background:#fff;border-radius:6px;padding:2px 7px;font-size:12px;color:var(--ink)}
+.act button:hover{border-color:var(--ink)}
+.empty{color:var(--muted);text-align:center;padding:22px 0}
+table.algo td{white-space:normal;vertical-align:top}
+table.algo td:first-child{font-weight:600;white-space:nowrap}
+.cost{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:12.5px;white-space:nowrap}
+.ev{color:var(--muted)}
+.ev b{color:var(--ink);font-weight:600}
+.chartbox .placeholder{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:14px;pointer-events:none}
+optgroup{font-weight:600}
+.talkers{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+.talkers h3{font-size:13px;color:var(--muted);font-family:"IBM Plex Sans",sans-serif;font-weight:500;margin-bottom:4px}
+.dev .kv{display:grid;grid-template-columns:auto 1fr 1fr;gap:4px 12px;font-size:13px;margin:10px 0}
+.dev .kv b{font-weight:500;color:var(--muted)}
+.dev .kv .h{color:var(--muted);font-size:12px}
+.lookup{display:flex;gap:6px}
+.lookup input{flex:1;min-width:0;border:1px solid var(--rule);border-radius:8px;padding:7px 9px;font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:13px}
+.allowlist{list-style:none;margin:0;padding:0;font-size:13px}
+.allowlist li{display:flex;justify-content:space-between;align-items:center;padding:5px 0;border-bottom:1px solid var(--rule)}
+.allowlist button{border:1px solid var(--rule);background:#fff;border-radius:6px;padding:1px 8px;font-size:12px}
+.banner{background:#FFF8EA;border:1px solid var(--warn);border-radius:12px;padding:14px 16px;font-size:14px}
+.banner code{background:#fff;border:1px solid var(--rule);border-radius:5px;padding:1px 6px}
+footer{grid-column:1/-1;color:var(--muted);font-size:12.5px;text-align:center;padding-top:8px}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="in">
+    <a class="brand" href="index.html" aria-label="Sketch-Radar main page"><svg class="logo" width="30" height="30" viewBox="0 0 64 64" aria-hidden="true">
+  <circle cx="32" cy="32" r="31" fill="#14233A"/>
+  <circle cx="32" cy="32" r="21.5" fill="none" stroke="#2BB3A3" stroke-width="1.6" opacity="0.6"/>
+  <circle cx="32" cy="32" r="11" fill="none" stroke="#2BB3A3" stroke-width="1.6" opacity="0.6"/>
+  <path d="M32 32 L32 3.5 A28.5 28.5 0 0 1 56.68 17.75 Z" fill="#0C8577"/>
+  <line x1="32" y1="32" x2="56.68" y2="17.75" stroke="#CFF3EE" stroke-width="2.6" stroke-linecap="round"/>
+  <circle cx="32" cy="32" r="3" fill="#CFF3EE"/>
+  <circle cx="46.7" cy="11.3" r="4.4" fill="#E5534B"/>
+</svg><span>Sketch-Radar</span></a>
+    <span class="live-badge" id="conn" role="status"><span class="live-dot"></span><span id="connText">Connecting</span></span>
+    <span class="pill" id="sess"><span class="dot"></span><span id="sessText">No session</span></span>
+    <span class="spacer"></span>
+    <a class="navbtn" href="index.html"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/></svg>Main page</a>
+  </div>
+</header>
+
+<div class="page">
+  <div class="banner" id="offline" hidden style="grid-column:1/-1">
+    The console needs the C++ server. From the repository root run <code>monitor-server</code>, then open
+    <code>http://localhost:8080/console.html</code>.
+  </div>
+
+  <aside class="side">
+    <section class="card" aria-labelledby="sessH">
+      <h2 id="sessH">Session</h2>
+      <div class="field"><label for="preset">Scenario preset</label>
+        <select id="preset">
+          <optgroup label="CTU-13 (labeled botnets)">
+            <option value="s11">Rbot DDoS · scenario 11 (recommended)</option>
+            <option value="s10">Rbot DDoS · scenario 10 (large)</option>
+            <option value="s9">Neris spam and scanning · scenario 9 (unseen botnet)</option>
+            <option value="low">Low memory · 16 KB sketches on scenario 11</option>
+          </optgroup>
+          <optgroup label="CAIDA 2026 (backbone, no labels)">
+            <option value="caida">100G backbone · 1M packets</option>
+            <option value="caida10">100G backbone · 10M packets</option>
+          </optgroup>
+          <optgroup label="Research">
+            <option value="research">Full speed, no analyst filters</option>
+          </optgroup>
+          <option value="custom">Custom settings</option>
+        </select>
+        <span class="hint" id="presetHint"></span></div>
+      <div class="field"><label for="dataset">Dataset</label><select id="dataset"></select>
+        <span class="hint" id="dsHint"></span></div>
+      <div class="row2">
+        <div class="field"><label for="source">Source</label>
+          <select id="source"><option value="replay">Replay file</option><option value="follow">Follow growing log</option></select></div>
+        <div class="field"><label for="format">Format</label>
+          <select id="format"><option>auto</option><option>csv</option><option>zeek</option><option>tshark</option><option>nfdump</option></select></div>
+      </div>
+      <div class="row2">
+        <div class="field"><label for="speed">Replay speed</label>
+          <select id="speed"><option value="1">1× real time</option><option value="2">2×</option><option value="5">5×</option><option value="10">10×</option><option value="20" selected>20×</option><option value="50">50×</option><option value="100">100×</option><option value="500">500×</option><option value="0">Max speed</option></select></div>
+        <div class="field"><label for="window">Window (s)</label><input id="window" type="number" min="0.01" max="3600" step="0.01" value="10" list="windowList">
+          <datalist id="windowList"><option value="0.1"></option><option value="1"></option><option value="5"></option><option value="10"></option><option value="30"></option><option value="60"></option></datalist></div>
+      </div>
+      <div class="field"><label for="mem">Sketch memory</label>
+        <select id="mem"><option value="8">8 KB</option><option value="16">16 KB</option><option value="32">32 KB</option><option value="64">64 KB</option><option value="128">128 KB</option><option value="256" selected>256 KB</option><option value="512">512 KB</option><option value="1024">1 MB</option><option value="2048">2 MB</option><option value="4096">4 MB</option><option value="8192">8 MB</option></select></div>
+      <div class="field"><label id="bloomL">Bloom filter reset</label>
+        <div class="seg" role="group" aria-labelledby="bloomL" id="bloom">
+          <button type="button" data-v="rotate" aria-pressed="true">Rotate</button>
+          <button type="button" data-v="never" aria-pressed="false">Never</button>
+          <button type="button" data-v="reset" aria-pressed="false">Each window</button>
+        </div></div>
+      <div class="field"><label id="detL">Detector</label>
+        <div class="seg" role="group" aria-labelledby="detL" id="detector">
+          <button type="button" data-v="1" aria-pressed="true">Decision trees</button>
+          <button type="button" data-v="0" aria-pressed="false">Thresholds</button>
+        </div></div>
+      <div class="row2" id="thresholds" hidden>
+        <div class="field"><label for="scan">Scan: new connections &gt;</label><input id="scan" type="number" min="0" value="100"></div>
+        <div class="field"><label for="flood">Flood: flows &gt;</label><input id="flood" type="number" min="0" value="5000"></div>
+      </div>
+      <div class="field"><label for="localNet">Home network (alert only inside)</label><input id="localNet" placeholder="e.g. 147.32.0.0/16" spellcheck="false"></div>
+      <div class="row2">
+        <div class="field"><label for="minFlows">Min flows per device</label><input id="minFlows" type="number" min="1" value="3"></div>
+        <div class="field"><label for="reorder">Reorder buffer</label><input id="reorder" type="number" min="0" value="0"></div>
+      </div>
+      <div class="btns">
+        <button class="btn" id="startBtn" type="button">Start</button>
+        <button class="btn danger" id="stopBtn" type="button" disabled>Stop</button>
+      </div>
+      <p class="msg" id="sessMsg" role="status"></p>
+    </section>
+
+    <section class="card dev" aria-labelledby="devH">
+      <h2 id="devH">Device lookup</h2>
+      <div class="lookup"><input id="devIp" placeholder="147.32.84.165" spellcheck="false" aria-label="Device IP address">
+        <button class="btn ghost" id="devBtn" type="button">Look up</button></div>
+      <div id="devOut"><p class="hint" style="margin-top:10px">Click any device in the alerts or top talkers, or type an IP.</p></div>
+    </section>
+
+    <section class="card" aria-labelledby="allowH">
+      <h2 id="allowH">Allow-list</h2>
+      <p class="hint" style="margin:0 0 8px">Known devices (servers, your own scanners) that are never alerted on. Changes apply immediately.</p>
+      <ul class="allowlist" id="allowList"></ul>
+    </section>
+  </aside>
+
+  <main class="main">
+    <section class="health" aria-label="Live health">
+      <div class="stat"><div class="v" id="hRate">–</div><div class="l">records per second</div></div>
+      <div class="stat"><div class="v" id="hRecords">–</div><div class="l" id="hWindowsL">records · windows</div></div>
+      <div class="stat"><div class="memrow"><span class="v" id="hExact">–</span></div><div class="l">exact memory (grows)</div></div>
+      <div class="stat"><div class="memrow"><span class="v" id="hSketch">–</span><span class="x" id="hRatio"></span></div><div class="l">sketch memory (fixed)</div></div>
+      <div class="stat" id="bloomCard"><div class="v" id="hBloom">–</div><div class="l" id="hBloomL">Bloom filter full</div><div class="gauge"><i id="hBloomG"></i></div></div>
+      <div class="stat"><div class="v" id="hCaught">–</div><div class="l">infected hosts caught (exact · sketch)</div></div>
+    </section>
+
+    <section class="card" aria-labelledby="chartH">
+      <h2 id="chartH">Traffic and alerts per window</h2>
+      <div class="chartbox"><canvas id="live" aria-label="Flows, attack flows and alerts per window"></canvas><div class="placeholder" id="chartEmpty">Start a session: each window appears here as it closes.</div></div>
+      <p class="hint" id="chartNote" style="margin:8px 0 0">Violet line: flows per window (left axis). Red line: flows labeled as botnet (labeled datasets only). Bars: devices alerted on by the exact side and by the sketches (right axis); equal bars mean the sketches agree with exact counting.</p>
+    </section>
+
+    <section class="card" aria-labelledby="algoH">
+      <h2 id="algoH">Algorithms in use</h2>
+      <p class="hint" style="margin:-4px 0 10px">Every record updates both sides. The exact side is the answer key; the sketch side uses fixed memory. Values are read from the running C++ engine.</p>
+      <div class="scroll"><table class="algo">
+        <thead><tr><th>Structure</th><th>Side</th><th>Role</th><th>Live parameters</th><th class="n">Memory</th><th>Cost</th></tr></thead>
+        <tbody id="algoBody"><tr><td colspan="6" class="hint">Start a session to see the structures and their parameters.</td></tr></tbody>
+      </table></div>
+    </section>
+
+    <div class="grid2">
+      <section class="card" aria-labelledby="feedH">
+        <h2 id="feedH">Alerts</h2>
+        <div class="toolbar">
+          <label>Side <select id="fSide"><option value="sketch">Sketches</option><option value="exact">Exact</option><option value="">Both</option></select></label>
+          <label>Status <select id="fStatus"><option value="">All</option><option value="new">New</option><option value="acknowledged">Acknowledged</option><option value="false-alarm">False alarm</option></select></label>
+          <label><input type="checkbox" id="fInfected"> labeled infected only</label>
+          <span class="spacer"></span><span class="hint" id="feedCount"></span>
+        </div>
+        <div class="scroll feed"><table>
+          <thead><tr><th>Window</th><th>Device</th><th>Side</th><th>Detector</th><th>Evidence in the window</th><th>Label</th><th>Status</th><th>Actions</th></tr></thead>
+          <tbody id="feed"></tbody></table>
+          <p class="empty" id="feedEmpty">No alerts yet. Start a session.</p>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="topH">
+        <h2 id="topH">Top talkers</h2>
+        <div class="talkers">
+          <div class="scroll"><h3>Sketch estimate</h3><table><tbody id="topS"></tbody></table></div>
+          <div class="scroll"><h3>Exact count</h3><table><tbody id="topE"></tbody></table></div>
+        </div>
+        <p class="hint" style="margin-top:10px">The sketch never undercounts; a small overcount means other devices share its counters.</p>
+      </section>
+    </div>
+  </main>
+
+  <footer>All processing is done by the C++ engine; this page only displays it. Data stays on the machine running <span class="mono">monitor-server</span>.</footer>
+</div>
+
+<script>
+const API = new URLSearchParams(location.search).get("api") || "";
+const $ = id => document.getElementById(id);
+const C = {ink:"#14233A",muted:"#596A80",exact:"#2F4B7C",sketch:"#0C8577",attack:"#C8443A",grid:"rgba(20,35,58,.08)"};
+const fmtBytes = b => b >= 1e9 ? (b/1e9).toFixed(2)+" GB" : b >= 1e6 ? (b/1e6).toFixed(1)+" MB" : b >= 1e3 ? Math.round(b/1e3)+" KB" : b+" B";
+const fmtInt = n => Math.round(n).toLocaleString();
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+let datasets = [], alerts = new Map(), labeledSession = false, running = false, devTimer = null;
+
+async function api(path, method = "GET") {
+  const r = await fetch(API + path, {method});
+  let body = null;
+  try { body = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error((body && body.error) || ("HTTP " + r.status));
+  return body;
+}
+
+// ---------- segmented controls ----------
+function segValue(id) { return document.querySelector(`#${id} [aria-pressed="true"]`).dataset.v; }
+function setSeg(id, v) { document.querySelectorAll(`#${id} button`).forEach(b => b.setAttribute("aria-pressed", b.dataset.v === v)); }
+function setSegAndRefresh(id, v) { setSeg(id, v); $("thresholds").hidden = segValue("detector") !== "0"; }
+["bloom", "detector"].forEach(id => document.querySelectorAll(`#${id} button`).forEach(b => b.onclick = () => setSegAndRefresh(id, b.dataset.v)));
+
+// ---------- datasets: friendly names ----------
+const KNOWN = {
+  "scenario11.csv": "Scenario 11 · Rbot DDoS · 107k flows, 3 bots",
+  "scenario10.csv": "Scenario 10 · Rbot DDoS · 1.3M flows, 10 bots",
+  "scenario9.csv": "Scenario 9 · Neris spam and scanning · 2.1M flows, 10 bots",
+  "ctu13_s11_sample.csv": "Scenario 11 sample · 10 minutes",
+  "caida_1m.csv": "100G backbone · 1M packets (about 0.2 s)",
+  "caida_5m.csv": "100G backbone · 5M packets (about 1 s)",
+  "caida_10m.csv": "100G backbone · 10M packets (about 2 s)",
+  "ddos_attack.csv": "CAIDA DDoS 2007 · attack traffic"
+};
+const GROUPS = {ctu13: "CTU-13 · labeled botnet traffic", caida: "CAIDA 2026 · backbone, no labels", other: "Other real traffic"};
+function niceName(d) { const base = d.id.split("/").pop(); return KNOWN[base] || d.id; }
+function fillDatasets() {
+  const groups = {ctu13: [], caida: [], other: []};
+  for (const d of datasets) (groups[d.kind] || groups.other).push(d);
+  let html = "";
+  for (const k of ["ctu13", "caida", "other"]) {
+    if (!groups[k].length) continue;
+    html += `<optgroup label="${GROUPS[k]}">` + groups[k].map(d =>
+      `<option value="${esc(d.id)}"${d.usable ? "" : " disabled"}>${esc(niceName(d))}${d.usable ? "" : " (not converted)"}</option>`).join("") + "</optgroup>";
+  }
+  $("dataset").innerHTML = html || '<option value="">No datasets in data/</option>';
+}
+function dsHint() {
+  const d = datasets.find(x => x.id === $("dataset").value);
+  $("dsHint").textContent = d ? `${d.id} · ${fmtBytes(d.bytes)} · ${d.labeled ? "labeled: botnet, verified normal, background" : "no attack labels"}` : "";
+}
+$("dataset").onchange = () => { dsHint(); $("preset").value = "custom"; $("presetHint").textContent = "Custom settings."; };
+
+// ---------- presets ----------
+const PRESETS = {
+  s11: {file: "scenario11.csv", speed: "20", window: 10, mem: "256", bloom: "rotate", det: "1", localNet: "147.32.0.0/16", minFlows: 3, reorder: 0,
+        hint: "Real botnet capture. Watch the 3 infected hosts appear from window 50, strongly from window 80."},
+  s10: {file: "scenario10.csv", speed: "50", window: 10, mem: "256", bloom: "rotate", det: "1", localNet: "147.32.0.0/16", minFlows: 3, reorder: 0,
+        hint: "The capture the decision trees were trained on: 1.3M flows, 10 infected hosts."},
+  s9: {file: "scenario9.csv", speed: "50", window: 10, mem: "4096", bloom: "never", det: "1", localNet: "147.32.0.0/16", minFlows: 3, reorder: 0,
+       hint: "A botnet the trees never saw. A Bloom filter that never resets matches exact detection here."},
+  low: {file: "scenario11.csv", speed: "20", window: 10, mem: "16", bloom: "rotate", det: "1", localNet: "147.32.0.0/16", minFlows: 3, reorder: 0,
+        hint: "Too little memory: the sketches overcount and one real infected host is missed."},
+  caida: {file: "caida_1m.csv", speed: "1", window: 0.1, mem: "4096", bloom: "rotate", det: "0", localNet: "", minFlows: 1, reorder: 100000, scan: 500, flood: 5000,
+          hint: "Real 2026 backbone traffic at about 5 million packets per second. Alerts are unverified (no labels)."},
+  caida10: {file: "caida_10m.csv", speed: "1", window: 0.1, mem: "4096", bloom: "rotate", det: "0", localNet: "", minFlows: 1, reorder: 100000, scan: 500, flood: 5000,
+            hint: "10 million backbone packets. Lower the memory to watch the Bloom filter fill up."},
+  research: {file: "scenario11.csv", speed: "0", window: 10, mem: "256", bloom: "rotate", det: "1", localNet: "", minFlows: 1, reorder: 0,
+             hint: "Same settings as the research experiments: every device can be alerted on."}
+};
+function applyPreset(name) {
+  const p = PRESETS[name];
+  if (!p) { $("presetHint").textContent = "Custom settings."; return; }
+  const d = datasets.find(x => x.id.endsWith(p.file) && x.usable);
+  if (d) $("dataset").value = d.id;
+  $("speed").value = p.speed; $("window").value = p.window; $("mem").value = p.mem;
+  setSeg("bloom", p.bloom); setSegAndRefresh("detector", p.det);
+  $("localNet").value = p.localNet; $("minFlows").value = p.minFlows; $("reorder").value = p.reorder;
+  if (p.scan) $("scan").value = p.scan;
+  if (p.flood) $("flood").value = p.flood;
+  $("presetHint").textContent = d ? p.hint : `Needs ${p.file} in data/ (see data/README.md).`;
+  dsHint();
+}
+$("preset").onchange = () => applyPreset($("preset").value);
+
+// ---------- chart ----------
+const hasChart = typeof Chart !== "undefined";
+let chart = null;
+if (hasChart) {
+  Chart.defaults.font.family = '"IBM Plex Sans",system-ui,sans-serif'; Chart.defaults.color = C.muted; Chart.defaults.borderColor = C.grid;
+  chart = new Chart($("live"), {type: "bar", data: {labels: [], datasets: [
+      {type: "line", label: "Flows", data: [], borderColor: "#6E56CF", backgroundColor: "#6E56CF", pointRadius: 0, borderWidth: 2, yAxisID: "y"},
+      {type: "line", label: "Labeled attack flows", data: [], borderColor: C.attack, pointRadius: 0, borderWidth: 2, yAxisID: "y"},
+      {label: "Alerts, exact", data: [], backgroundColor: C.exact, yAxisID: "y2", maxBarThickness: 14},
+      {label: "Alerts, sketches", data: [], backgroundColor: C.sketch, yAxisID: "y2", maxBarThickness: 14}]},
+    options: {responsive: true, maintainAspectRatio: false, animation: false,
+      scales: {x: {title: {display: true, text: "Window"}, ticks: {maxTicksLimit: 12}}, y: {title: {display: true, text: "Flows"}},
+        y2: {position: "right", title: {display: true, text: "Alerts"}, grid: {display: false}, ticks: {precision: 0}}},
+      plugins: {legend: {position: "bottom", labels: {usePointStyle: true, boxWidth: 8}}}}});
+}
+let chartWindows = 0;
+function chartPush(w) {
+  $("chartEmpty").hidden = true;
+  chartWindows++;
+  if (!chart) return;
+  const d = chart.data;
+  d.labels.push(w.window); d.datasets[0].data.push(w.flows); d.datasets[1].data.push(w.attackFlows);
+  d.datasets[2].data.push(w.alertsExact); d.datasets[3].data.push(w.alertsSketch);
+  if (d.labels.length > 150) { d.labels.shift(); d.datasets.forEach(s => s.data.shift()); }
+  chart.update("none");
+}
+function chartReset() {
+  $("chartEmpty").hidden = false; chartWindows = 0;
+  if (chart) chart.data.datasets[1].hidden = !labeledSession;   // no labels (CAIDA): no attack line
+  if (!chart) return; chart.data.labels = []; chart.data.datasets.forEach(s => s.data = []); chart.update("none"); }
+
+// ---------- health ----------
+function health(s) {
+  if (s.recordsPerSecond !== undefined) $("hRate").textContent = fmtInt(s.recordsPerSecond);
+  if (s.records !== undefined) $("hRecords").textContent = fmtInt(s.records);
+  const windows = s.windows !== undefined ? s.windows : (s.window !== undefined ? s.window + 1 : null);
+  if (windows !== null) $("hWindowsL").textContent = `records · ${fmtInt(windows)} window${windows === 1 ? "" : "s"}`;
+  if (s.exactBytes !== undefined) $("hExact").textContent = fmtBytes(s.exactBytes);
+  if (s.sketchBytes !== undefined) {
+    $("hSketch").textContent = fmtBytes(s.sketchBytes);
+    $("hRatio").textContent = s.exactBytes > s.sketchBytes ? `${(s.exactBytes / s.sketchBytes).toFixed(1)}× less` : "";
+  }
+  if (s.bloomFill !== undefined) {
+    const pct = 100 * s.bloomFill;
+    $("hBloom").textContent = pct.toFixed(1) + "%";
+    $("hBloomG").style.width = Math.min(100, pct) + "%";
+    const card = $("bloomCard");
+    card.classList.toggle("warn", pct >= 50 && pct < 80);
+    card.classList.toggle("bad", pct >= 80);
+    $("hBloomL").textContent = pct >= 50 ? "Bloom filter full: new connections start to look old, add memory" : "Bloom filter full";
+  }
+  if (s.infectedSeen !== undefined) $("hCaught").textContent = labeledSession ? `${s.caughtExact} · ${s.caughtSketch} of ${s.infectedSeen}` : "no labels";
+}
+
+// ---------- alerts ----------
+function statusTag(st) { return `<span class="tag s-${st}">${st === "false-alarm" ? "false alarm" : st}</span>`; }
+function labelTag(a) { return a.labeledInfected ? '<span class="tag inf">infected</span>' : labeledSession ? '<span class="tag unv">not labeled</span>' : '<span class="tag unv">unverified</span>'; }
+function visible(a) {
+  const side = $("fSide").value, st = $("fStatus").value;
+  return (!side || a.side === side) && (!st || a.status === st) && (!$("fInfected").checked || a.labeledInfected);
+}
+function detectorText(r) { return r === "tree" ? "decision tree" : r === "scan+flood" ? "scan + flood" : r; }
+function evidence(a) {
+  if (a.flows === undefined) return `<span class="ev"><b>${fmtInt(a.value)}</b></span>`;
+  const n = (v, one, many) => `<b>${fmtInt(v)}</b> ${v === 1 ? one : many}`;
+  return `<span class="ev">${n(a.newConnections, "new", "new")} · ${n(a.ports, "port", "ports")} · ${n(a.flows, "flow", "flows")} · ${fmtBytes(a.bytes)}</span>`;
+}
+function rowHtml(a) {
+  return `<td>${a.window}</td><td><button class="ipbtn" data-ip="${esc(a.ip)}">${esc(a.ip)}</button></td>` +
+    `<td class="${a.side === "exact" ? "side-e" : "side-s"}">${a.side}</td><td>${detectorText(a.reason)}</td><td>${evidence(a)}</td>` +
+    `<td>${labelTag(a)}</td><td>${statusTag(a.status)}</td>` +
+    `<td><div class="act"><button data-act="acknowledged" data-id="${a.id}" title="Acknowledge">Ack</button>` +
+    `<button data-act="false-alarm" data-id="${a.id}" title="Mark as false alarm">False</button>` +
+    `<button data-act="allow" data-ip="${esc(a.ip)}" title="Never alert on this device again">Allow</button></div></td>`;
+}
+function renderFeed() {
+  const list = [...alerts.values()].sort((x, y) => y.id - x.id).filter(visible).slice(0, 400);
+  $("feed").innerHTML = list.map(a => `<tr data-id="${a.id}">${rowHtml(a)}</tr>`).join("");
+  $("feedEmpty").hidden = list.length > 0;
+  $("feedCount").textContent = `${alerts.size.toLocaleString()} alerts`;
+}
+function addAlerts(list, flash) {
+  const tbody = $("feed");
+  for (const a of list) {
+    if (!a.status) a.status = "new";
+    alerts.set(a.id, a);
+    if (alerts.size > 5000) alerts.delete(alerts.keys().next().value);
+    if (!visible(a)) continue;
+    const tr = document.createElement("tr");
+    tr.dataset.id = a.id; tr.innerHTML = rowHtml(a);
+    if (flash) tr.className = "new-row";
+    tbody.prepend(tr);
+  }
+  while (tbody.children.length > 400) tbody.lastChild.remove();
+  $("feedEmpty").hidden = tbody.children.length > 0;
+  $("feedCount").textContent = `${alerts.size.toLocaleString()} alerts`;
+}
+["fSide", "fStatus", "fInfected"].forEach(id => $(id).onchange = renderFeed);
+
+document.addEventListener("click", async ev => {
+  const b = ev.target.closest("button");
+  if (!b) return;
+  if (b.classList.contains("ipbtn") || (b.dataset.ip && !b.dataset.act)) { $("devIp").value = b.dataset.ip; lookup(); return; }
+  if (b.dataset.act === "allow" || b.dataset.act === "unallow") {
+    const on = b.dataset.act === "allow" ? 1 : 0, ip = b.dataset.ip;
+    try {
+      renderAllow(await api(`/api/allow?ip=${encodeURIComponent(ip)}&allowed=${on}`, "POST"));
+      flash(on ? `${ip} is allowed; it will not be alerted on again.` : `${ip} was removed from the allow-list.`);
+      if ($("devIp").value.trim() === ip) renderDevice(ip);
+    } catch (e) { flash(e.message, true); }
+    return;
+  }
+  if (b.dataset.act) {
+    const id = +b.dataset.id;
+    try {
+      await api(`/api/alerts/status?id=${id}&status=${b.dataset.act}`, "POST");
+      const a = alerts.get(id); if (a) a.status = b.dataset.act;
+      renderFeed();
+    } catch (e) { flash(e.message, true); }
+  }
+});
+
+// ---------- top talkers ----------
+function talkers(el, list) {
+  $(el).innerHTML = (list || []).slice(0, 10).map((t, i) =>
+    `<tr><td>${i + 1}</td><td><button class="ipbtn" data-ip="${esc(t.ip)}">${esc(t.ip)}</button></td><td class="n">${fmtInt(t.count)}</td></tr>`).join("") ||
+    `<tr><td class="hint">–</td></tr>`;
+}
+
+// ---------- device lookup ----------
+async function lookup() {
+  const ip = $("devIp").value.trim();
+  if (!ip) return;
+  clearInterval(devTimer);
+  await renderDevice(ip);
+  devTimer = setInterval(() => { if (running) renderDevice(ip); }, 2000);
+}
+async function renderDevice(ip) {
+  try {
+    const d = await api(`/api/device?ip=${encodeURIComponent(ip)}`);
+    const w = d.window || {};
+    $("devOut").innerHTML = `
+      <div class="kv">
+        <span></span><span class="h">Exact</span><span class="h">Sketch</span>
+        <b>Flows, total</b><span>${fmtInt(d.exactFlows || 0)}</span><span>${fmtInt(d.sketchFlows || 0)}</span>
+        <b>Flows, this window</b><span>${fmtInt(w.exactFlows || 0)}</span><span>${fmtInt(w.sketchFlows || 0)}</span>
+        <b>New connections</b><span>${fmtInt(w.exactNew || 0)}</span><span>${fmtInt(w.sketchNew || 0)}</span>
+        <b>Distinct ports</b><span>${fmtInt(w.exactPorts || 0)}</span><span>${fmtInt(w.sketchPorts || 0)}</span>
+        <b>Bytes</b><span>${fmtBytes(w.exactBytes || 0)}</span><span>${fmtBytes(w.sketchBytes || 0)}</span>
+      </div>
+      <p style="margin:0 0 8px">${d.labeledInfected ? '<span class="tag inf">labeled infected</span> ' : ""}${d.local === false ? '<span class="tag unv">outside home network</span> ' : ""}${d.allowed ? '<span class="tag ok">allowed</span>' : ""}</p>
+      <div class="btns" style="margin-bottom:8px">${d.allowed
+        ? `<button class="btn ghost" type="button" data-act="unallow" data-ip="${esc(ip)}">Remove from allow-list</button>`
+        : `<button class="btn ghost" type="button" data-act="allow" data-ip="${esc(ip)}">Allow this device</button>`}</div>
+      ${(d.alerts || []).length ? `<div class="scroll"><table><thead><tr><th>Window</th><th>Side</th><th>Detector</th><th class="n">Flows</th><th>Status</th></tr></thead><tbody>${
+        d.alerts.map(a => `<tr><td>${a.window}</td><td>${a.side}</td><td>${detectorText(a.reason)}</td><td class="n">${fmtInt(a.value)}</td><td>${statusTag(a.status)}</td></tr>`).join("")}</tbody></table></div>`
+        : '<p class="hint">No alerts for this device.</p>'}`;
+  } catch (e) { $("devOut").innerHTML = `<p class="msg err">${esc(e.message)}</p>`; }
+}
+$("devBtn").onclick = lookup;
+$("devIp").addEventListener("keydown", e => { if (e.key === "Enter") lookup(); });
+
+function renderAllow(list) {
+  $("allowList").innerHTML = list.length ? list.map(ip => `<li><span class="mono">${esc(ip)}</span><button type="button" data-act="unallow" data-ip="${esc(ip)}">Remove</button></li>`).join("")
+    : '<li class="hint">No allowed devices.</li>';
+}
+
+// ---------- algorithms in use ----------
+function algorithms(s) {
+  const a = s.algorithms;
+  if (!a) return;
+  const rows = [];
+  if (a.hashTable) rows.push(["Hash table, separate chaining", "exact", "Counts per device and remembers every connection",
+    `${fmtInt(a.hashTable.devices)} devices in ${fmtInt(a.hashTable.buckets)} buckets (load ${a.hashTable.loadFactor.toFixed(2)}), ${fmtInt(a.hashTable.connections)} connections; doubles when load passes 2`,
+    fmtBytes(a.hashTable.bytes), "expected O(1)"]);
+  if (a.minHeap) rows.push(["Bounded min-heap", "exact", "Top talkers from the exact counts", `k = ${a.minHeap.k}`, "–", "O(m log k)"]);
+  if (a.countMin) rows.push(["Count-Min Sketch", "sketch", "Counts per device: total, and this window's flows, new connections, bytes and ports",
+    `${a.countMin.sketches} sketches; totals d = ${a.countMin.rows} rows × w = ${fmtInt(a.countMin.width)}; per window w = ${fmtInt(a.countMin.windowWidth)}. Estimate = smallest of d counters, never too low`,
+    fmtBytes(a.countMin.bytes), "Θ(d)"]);
+  if (a.bloom) rows.push(["Bloom filter, double hashing", "sketch", "Is this connection new? Never misses a seen one; false positives grow as it fills",
+    `${fmtInt(a.bloom.bits)} bits, h = ${a.bloom.hashes} hashes, reset: ${a.bloom.mode}, ${(100 * a.bloom.fill).toFixed(1)}% full`,
+    fmtBytes(a.bloom.bytes), "Θ(h)"]);
+  if (a.topCandidates) rows.push(["Candidate list", "sketch", "Top talkers from sketch estimates", `k = ${a.topCandidates.k} candidates`, "–", "O(k)"]);
+  if (a.tree) rows.push(["Decision tree (CART)", "both", "Infected or not, per device per window, from 7 features",
+    `${a.tree.nodes} nodes, depth ${a.tree.depth}; alert when attack probability ≥ ${a.tree.decision}; ${a.windowSeconds} s windows`, "–", "O(depth)"]);
+  if (a.thresholds) rows.push(["Fixed thresholds", "both", "Baseline detector", `scan: new connections > ${fmtInt(a.thresholds.scan)}; flood: flows > ${fmtInt(a.thresholds.flood)}; ${a.windowSeconds} s windows`, "–", "O(1)"]);
+  $("algoBody").innerHTML = rows.map(r => `<tr><td>${r[0]}</td><td class="${r[1] === "exact" ? "side-e" : r[1] === "sketch" ? "side-s" : ""}">${r[1]}</td>` +
+    `<td>${r[2]}</td><td>${r[3]}</td><td class="n">${r[4]}</td><td class="cost">${r[5]}</td></tr>`).join("");
+}
+let statusTimer = null;
+function pollStatus(on) {
+  clearInterval(statusTimer);
+  if (on) statusTimer = setInterval(async () => { try { algorithms(await api("/api/status")); } catch (e) {} }, 2000);
+}
+
+// ---------- session ----------
+function flash(text, err) { const m = $("sessMsg"); m.textContent = text; m.className = "msg" + (err ? " err" : ""); }
+function setRunning(on, label) {
+  running = on;
+  pollStatus(on);
+  $("conn").classList.toggle("running", on);
+  $("startBtn").disabled = on; $("stopBtn").disabled = !on;
+  $("sess").className = "pill" + (on ? " live" : "");
+  $("sessText").textContent = label || (on ? "Running" : "No session");
+}
+$("startBtn").onclick = async () => {
+  const q = new URLSearchParams({dataset: $("dataset").value, source: $("source").value, format: $("format").value,
+    speed: $("speed").value, window: $("window").value, mem: $("mem").value, bloom: segValue("bloom"), trees: segValue("detector"),
+    minFlows: $("minFlows").value, reorder: $("reorder").value});
+  if (segValue("detector") === "0") { q.set("scan", $("scan").value); q.set("flood", $("flood").value); }
+  if ($("localNet").value.trim()) q.set("localNet", $("localNet").value.trim());
+  try {
+    alerts.clear(); renderFeed(); talkers("topS", []); talkers("topE", []);
+    const d = datasets.find(x => x.id === $("dataset").value);
+    labeledSession = !!(d && d.labeled);
+    chartReset();
+    $("chartNote").textContent = labeledSession
+      ? "Violet line: flows per window (left axis). Red line: flows labeled as botnet. Bars: devices alerted on by the exact side and by the sketches (right axis); equal bars mean the sketches agree with exact counting."
+      : "Violet line: packets or flows per window (left axis). This dataset has no attack labels, so alerts are unverified. Bars: devices alerted on by the exact side and by the sketches (right axis).";
+    const s = await api("/api/session/start?" + q.toString(), "POST");
+    flash(`Started on ${s.dataset} with ${s.detector}.`);
+    // A short session can end before this reply arrives, so ask for the current state
+    // instead of trusting the reply (otherwise "running, 0 records" would overwrite the end).
+    const now = await api("/api/status");
+    algorithms(now);
+    if (now.running) setRunning(true, `Running · ${now.dataset}`);
+  } catch (e) { flash(e.message, true); }
+};
+$("stopBtn").onclick = async () => { try { await api("/api/session/stop", "POST"); } catch (e) { flash(e.message, true); } };
+
+// ---------- live stream ----------
+function connect() {
+  const es = new EventSource(API + "/api/stream");
+  es.addEventListener("status", ev => {
+    const s = JSON.parse(ev.data);
+    setConn(true);
+    if (s.running) { setRunning(true, `Running · ${s.dataset}`); labeledSession = !!(datasets.find(x => x.id === s.dataset) || {}).labeled; }
+    health(s); algorithms(s);
+  });
+  es.addEventListener("start", ev => { const s = JSON.parse(ev.data); setRunning(true, `Running · ${s.dataset}`); });
+  es.addEventListener("window", ev => {
+    const w = JSON.parse(ev.data);
+    health(w); chartPush(w); addAlerts((w.alerts || []).map(a => ({...a, window: w.window})), true);
+    talkers("topS", w.topSketch); if (w.topExact) talkers("topE", w.topExact);
+  });
+  es.addEventListener("end", ev => {
+    const s = JSON.parse(ev.data);
+    health(s);
+    api("/api/status").then(algorithms).catch(() => {});
+    setRunning(false, s.stopped ? "Stopped" : "Finished");
+    if (chartWindows > 0 && chartWindows < 5)
+      $("chartNote").textContent = `This run had only ${chartWindows} window${chartWindows === 1 ? "" : "s"}, so the chart has few points. Use a longer file or a smaller window (for example 0.01 s on CAIDA) to see a trend.`;
+    const caught = s.infectedHosts ? ` Infected hosts caught: exact ${s.caughtExact}/${s.infectedHosts}, sketch ${s.caughtSketch}/${s.infectedHosts}.` : "";
+    flash(`Session ended: ${fmtInt(s.records)} records in ${s.seconds.toFixed(1)} s, ${s.badLines} bad lines.${caught}`);
+  });
+  es.onerror = () => setConn(false);
+  es.onopen = () => setConn(true);
+}
+function setConn(ok) {
+  const b = $("conn");
+  b.classList.toggle("on", ok); b.classList.toggle("off", !ok);
+  $("connText").textContent = ok ? "Live" : "Offline";
+}
+
+// ---------- start-up ----------
+(async function init() {
+  try { await api("/api/health"); } catch (e) {
+    $("offline").hidden = false; setConn(false); $("startBtn").disabled = true; return;
+  }
+  datasets = await api("/api/datasets");
+  fillDatasets();
+  if (datasets.some(d => d.id.endsWith("scenario11.csv"))) applyPreset("s11");
+  else { $("preset").value = "custom"; const first = datasets.find(d => d.usable); if (first) $("dataset").value = first.id; dsHint(); }
+  renderAllow(await api("/api/allow"));
+  const past = await api("/api/alerts?limit=400");
+  addAlerts(past.reverse(), false);
+  connect();
+})();
+</script>
+</body>
+</html>

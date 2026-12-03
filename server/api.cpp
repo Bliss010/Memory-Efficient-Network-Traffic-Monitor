@@ -23,7 +23,7 @@ static bool toLong(const std::string& s, long long& out) {
 void registerRoutes(HttpServer& server, MonitorService& svc) {
     server.handle("GET", "/api/health", [&](const HttpRequest&) {
         Json j;
-        j.beginObject().key("ok").value(true).key("service").value("memory-efficient-network-traffic-monitor")
+        j.beginObject().key("ok").value(true).key("service").value("sketch-radar")
          .key("running").value(svc.running()).endObject();
         return ok(j.str());
     });

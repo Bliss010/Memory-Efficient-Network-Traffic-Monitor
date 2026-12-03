@@ -22,6 +22,8 @@ struct DatasetInfo {
     std::string kind;        // "ctu13", "caida", or "other"
     long long bytes = 0;
     bool labeled = false;    // CTU-13 has botnet labels; CAIDA does not
+    std::string format;      // csv, zeek, nfdump, or unknown (from the first line)
+    bool usable = false;     // a format the engine can read
 };
 
 struct SessionConfig {
@@ -41,6 +43,7 @@ struct AlertEntry {
     std::string ip, side, reason, status;   // side: exact or sketch; status: new, acknowledged, false-alarm
     long long value;
     bool labeledInfected;
+    long long flows = 0, newConnections = 0, ports = 0, bytes = 0;
 };
 
 class MonitorService {

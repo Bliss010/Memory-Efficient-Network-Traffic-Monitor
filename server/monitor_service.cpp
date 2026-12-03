@@ -21,6 +21,45 @@ static size_t exactBytesNow(const Engine& e) {
            tableMemoryBytes(e.winPortCount);
 }
 
+static int treeDepth(const DecisionTree& t, int node = 0) {
+    if (node < 0 || node >= static_cast<int>(t.nodes.size()) || t.nodes[node].feature < 0) return 0;
+    int l = treeDepth(t, t.nodes[node].left), r = treeDepth(t, t.nodes[node].right);
+    return 1 + (l > r ? l : r);
+}
+
+// The data structures the running engine is using, with their real parameters.
+static void writeAlgorithms(Json& j, const Engine& e) {
+    j.key("algorithms").beginObject();
+    if (e.s.runExact) {
+        size_t buckets = e.devices.bucketCount;
+        j.key("hashTable").beginObject().key("devices").value(e.devices.size).key("buckets").value(buckets)
+         .key("loadFactor").value(buckets ? static_cast<double>(e.devices.size) / buckets : 0.0)
+         .key("connections").value(e.pairs.size).key("bytes").value(tableMemoryBytes(e.devices) + tableMemoryBytes(e.pairs)).endObject();
+        j.key("minHeap").beginObject().key("k").value(e.s.k).endObject();
+    }
+    if (e.s.runApprox) {
+        j.key("countMin").beginObject().key("rows").value(e.cmsDevices.depth).key("width").value(e.cmsDevices.width)
+         .key("windowWidth").value(e.cmsWinFlows.width).key("sketches").value(5)
+         .key("bytes").value(cmsMemoryBytes(e.cmsDevices) + cmsMemoryBytes(e.cmsWinNew) + cmsMemoryBytes(e.cmsWinFlows) +
+                             cmsMemoryBytes(e.cmsWinBytes) + cmsMemoryBytes(e.cmsWinPorts)).endObject();
+        const BloomFilter* cur = e.bloomCur ? e.bloomCur : &e.bloomA;
+        j.key("bloom").beginObject().key("bits").value(cur->bits).key("hashes").value(cur->hashes)
+         .key("mode").value(bloomModeName(e.s.bloomMode)).key("fill").value(bloomFillRatio(*cur))
+         .key("inserted").value(cur->inserted)
+         .key("bytes").value(bloomMemoryBytes(e.bloomA) + bloomMemoryBytes(e.bloomB) + bloomMemoryBytes(e.bloomPorts)).endObject();
+        j.key("topCandidates").beginObject().key("k").value(e.topDevices.capacity).endObject();
+    }
+    if (e.s.treeExact || e.s.treeApprox) {
+        const DecisionTree* t = e.s.treeApprox ? e.s.treeApprox : e.s.treeExact;
+        j.key("tree").beginObject().key("nodes").value(t->nodes.size()).key("depth").value(treeDepth(*t))
+         .key("decision").value(static_cast<double>(t->decision)).key("features").value(7).endObject();
+    } else {
+        j.key("thresholds").beginObject().key("scan").value(e.s.scanThreshold).key("flood").value(e.s.floodThreshold).endObject();
+    }
+    j.key("windowSeconds").value(e.s.windowSeconds);
+    j.endObject();
+}
+
 static size_t sketchBytesOf(const Engine& e) {
     return cmsMemoryBytes(e.cmsDevices) + cmsMemoryBytes(e.cmsWinNew) + cmsMemoryBytes(e.cmsWinFlows) +
            cmsMemoryBytes(e.cmsWinBytes) + cmsMemoryBytes(e.cmsWinPorts) + bloomMemoryBytes(e.bloomA) +
@@ -47,6 +86,14 @@ std::vector<DatasetInfo> MonitorService::datasets() const {
         d.kind = lower.find("ctu13") != std::string::npos ? "ctu13" : lower.find("caida") != std::string::npos ? "caida" : "other";
         d.labeled = d.kind == "ctu13";
         d.bytes = static_cast<long long>(it->file_size(ec));
+        std::ifstream f(it->path());                 // recognise the format from the first line
+        std::string first;
+        std::getline(f, first);
+        if (first.rfind("timestamp,src_ip,dst_ip", 0) == 0) d.format = "csv";
+        else if (!first.empty() && first[0] == '#') d.format = "zeek";
+        else if (first.rfind("ts,", 0) == 0 && first.find(",sa,") != std::string::npos) d.format = "nfdump";
+        else d.format = "unknown";
+        d.usable = d.format != "unknown";
         out.push_back(d);
     }
     std::sort(out.begin(), out.end(), [](const DatasetInfo& a, const DatasetInfo& b) { return a.id < b.id; });
@@ -64,7 +111,7 @@ std::string MonitorService::datasetsJson() const {
     j.beginArray();
     for (const DatasetInfo& d : datasets()) {
         j.beginObject().key("id").value(d.id).key("kind").value(d.kind).key("bytes").value(d.bytes)
-         .key("labeled").value(d.labeled).endObject();
+         .key("labeled").value(d.labeled).key("format").value(d.format).key("usable").value(d.usable).endObject();
     }
     j.endArray();
     return j.str();
@@ -256,7 +303,9 @@ void MonitorService::onWindow(const Engine& e, size_t exactFrom, size_t approxFr
     auto collect = [&](const std::vector<Alert>& list, size_t from, const char* side) {
         for (size_t i = from; i < list.size(); i++) {
             const Alert& a = list[i];
-            fresh.push_back(AlertEntry{0, a.window, a.time, a.ip, side, a.reason, "new", a.value, a.isAttacker});
+            AlertEntry entry{0, a.window, a.time, a.ip, side, a.reason, "new", a.value, a.isAttacker};
+            entry.flows = a.flows; entry.newConnections = a.newConnections; entry.ports = a.ports; entry.bytes = a.bytes;
+            fresh.push_back(entry);
         }
     };
     collect(e.r.approxAlerts, approxFrom, "sketch");
@@ -283,7 +332,9 @@ void MonitorService::onWindow(const Engine& e, size_t exactFrom, size_t approxFr
             size_t& n = perSide[a.side == "sketch" ? 0 : 1];
             if (n++ >= kAlertsPerEvent) continue;
             j.beginObject().key("id").value(a.id).key("ip").value(a.ip).key("side").value(a.side).key("reason").value(a.reason)
-             .key("value").value(a.value).key("labeledInfected").value(a.labeledInfected).endObject();
+             .key("value").value(a.value).key("labeledInfected").value(a.labeledInfected)
+             .key("flows").value(a.flows).key("newConnections").value(a.newConnections).key("ports").value(a.ports)
+             .key("bytes").value(a.bytes).endObject();
         }
         j.endArray();
     }
@@ -348,6 +399,7 @@ std::string MonitorService::statusJson() const {
          .key("settings").beginObject().key("memoryKB").value(e.s.memoryKB).key("windowSeconds").value(e.s.windowSeconds)
          .key("bloom").value(bloomModeName(e.s.bloomMode)).key("speed").value(config_.speed).key("minFlows").value(e.s.minFlows)
          .key("localNets").value(e.s.localNets.size()).key("reorder").value(static_cast<long long>(config_.reorder)).endObject();
+        writeAlgorithms(j, e);
         std::lock_guard<std::mutex> ld(dataMutex_);
         if (!endSummary_.empty()) j.key("end").raw(endSummary_);
     }
@@ -365,7 +417,9 @@ std::string MonitorService::alertsJson(size_t limit, const std::string& status) 
         if (!status.empty() && it->status != status) continue;
         j.beginObject().key("id").value(it->id).key("window").value(it->window).key("time").value(it->time)
          .key("ip").value(it->ip).key("side").value(it->side).key("reason").value(it->reason).key("value").value(it->value)
-         .key("labeledInfected").value(it->labeledInfected).key("status").value(it->status).endObject();
+         .key("labeledInfected").value(it->labeledInfected).key("status").value(it->status)
+         .key("flows").value(it->flows).key("newConnections").value(it->newConnections).key("ports").value(it->ports)
+         .key("bytes").value(it->bytes).endObject();
         n++;
     }
     j.endArray();

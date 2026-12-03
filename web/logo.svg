@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Sketch-Radar logo">
+  <circle cx="32" cy="32" r="31" fill="#14233A"/>
+  <circle cx="32" cy="32" r="21.5" fill="none" stroke="#2BB3A3" stroke-width="1.6" opacity="0.6"/>
+  <circle cx="32" cy="32" r="11" fill="none" stroke="#2BB3A3" stroke-width="1.6" opacity="0.6"/>
+  <path d="M32 32 L32 3.5 A28.5 28.5 0 0 1 56.68 17.75 Z" fill="#0C8577"/>
+  <line x1="32" y1="32" x2="56.68" y2="17.75" stroke="#CFF3EE" stroke-width="2.6" stroke-linecap="round"/>
+  <circle cx="32" cy="32" r="3" fill="#CFF3EE"/>
+  <circle cx="46.7" cy="11.3" r="4.4" fill="#E5534B"/>
+</svg>
