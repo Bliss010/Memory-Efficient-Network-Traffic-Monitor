@@ -11,3 +11,8 @@ run_tests
 run_tests.exe
 *.o
 .vscode/
+monitor-server
+monitor-server.exe
+run_server_tests
+run_server_tests.exe
+__pycache__/

@@ -36,7 +36,7 @@ static void grow(ExactTable& t) {
     t.bucketCount = newCount;
 }
 
-long hashUpdate(ExactTable& t, const std::string& key, long amount) {
+Count hashUpdate(ExactTable& t, const std::string& key, Count amount) {
     if (key.empty() || t.bucketCount == 0) return 0;
     size_t i = indexFor(key, t.bucketCount);
     for (ExactNode* n = t.buckets[i]; n != nullptr; n = n->next) {
@@ -53,7 +53,7 @@ long hashUpdate(ExactTable& t, const std::string& key, long amount) {
     return amount;
 }
 
-long hashCount(const ExactTable& t, const std::string& key) {
+Count hashCount(const ExactTable& t, const std::string& key) {
     if (t.bucketCount == 0) return 0;
     for (ExactNode* n = t.buckets[indexFor(key, t.bucketCount)]; n != nullptr; n = n->next)
         if (n->key == key) return n->count;
@@ -68,6 +68,23 @@ void hashAddPair(ExactTable& t, const std::string& pairKey) {
 
 size_t tableMemoryBytes(const ExactTable& t) {
     return t.bucketCount * sizeof(ExactNode*) + t.size * sizeof(ExactNode) + t.keyBytes;
+}
+
+bool tableRemove(ExactTable& t, const std::string& key) {
+    if (t.bucketCount == 0) return false;
+    ExactNode** link = &t.buckets[indexFor(key, t.bucketCount)];
+    while (*link != nullptr) {
+        if ((*link)->key == key) {                 // unlink the node from its chain
+            ExactNode* gone = *link;
+            *link = gone->next;
+            t.keyBytes -= gone->key.size();
+            t.size--;
+            delete gone;
+            return true;
+        }
+        link = &(*link)->next;
+    }
+    return false;
 }
 
 void tableClear(ExactTable& t) {

@@ -15,4 +15,7 @@ bool saveResults(const std::string& folder, const EngineResults& r, std::ostream
 bool saveDashboardJson(const std::string& path, const std::string& dataset,
                        const EngineSettings& s, const EngineResults& r, std::ostream& err);
 
+// Writes the same JSON to any stream (used by the server's /api/run).
+void writeDashboardJson(std::ostream& o, const std::string& dataset, const EngineSettings& s, const EngineResults& r);
+
 #endif

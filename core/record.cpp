@@ -11,6 +11,14 @@ static bool toLong(const std::string& text, long& value) {
     return errno == 0 && end != nullptr && *end == '\0';
 }
 
+static bool toLongLong(const std::string& text, long long& value) {
+    if (text.empty()) return false;
+    char* end = nullptr;
+    errno = 0;
+    value = std::strtoll(text.c_str(), &end, 10);
+    return errno == 0 && end != nullptr && *end == '\0';
+}
+
 static bool toDouble(const std::string& text, double& value) {
     if (text.empty()) return false;
     char* end = nullptr;
@@ -38,12 +46,13 @@ bool parseLine(const std::string& line, Record& rec) {
     if (count != 6) return false;          // 6 commas means 7 fields
     field[6] = current;
 
-    long port, proto, bytes, label;
+    long port, proto, label;
+    long long bytes;
     if (!toDouble(field[0], rec.timestamp)) return false;
     if (field[1].empty() || field[2].empty()) return false;
     if (!toLong(field[3], port) || port < 0 || port > 65535) return false;
     if (!toLong(field[4], proto) || proto < 0) return false;
-    if (!toLong(field[5], bytes) || bytes < 0) return false;
+    if (!toLongLong(field[5], bytes) || bytes < 0) return false;
     if (!toLong(field[6], label) || (label < 0 || label > 2)) return false;
 
     rec.src = field[1];

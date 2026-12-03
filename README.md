@@ -28,7 +28,7 @@ On real traffic, how small can fixed-memory sketches be before a detector built 
 Features per device per 10-second window: flows, new connections, bytes, distinct destination ports, and three ratios.
 
 ## Build
-Requirements: a C++17 compiler (GCC 9+ or Clang 10+). Nothing else to install: there is no third-party code.
+Requirements: a C++17 compiler (GCC 9+ or Clang 10+). Nothing else to install: there is no third-party code, including the web server.
 
 ```bash
 cmake -S . -B build && cmake --build build      # CMake
@@ -52,6 +52,14 @@ make                                            # or make (Linux/macOS), mingw32
 
 Live formats carry no attack labels; their records are processed but not scored. Only capture traffic on networks you own or are allowed to monitor.
 
+### Web server (REST API and live stream)
+```bash
+./monitor-server            # then open http://localhost:8080/
+```
+The server is our own HTTP code in C++ (no third-party library). It runs live sessions on any dataset in `data/`,
+streams every window to the browser, keeps an alert log with analyst actions (acknowledge, false alarm, allow-list),
+and answers device lookups from both the exact tables and the sketches. Every route is in `docs/API.md`.
+
 ### Experiments
 ```bash
 ./monitor bench FILE1 FILE2 FILE3                 # speed, memory, sketch and Bloom error, 16 KB to 1 MB, 5 runs
@@ -72,7 +80,8 @@ All results and demos use real traffic only. CAIDA data is never committed (CAID
 
 ## Tests
 ```bash
-./run_tests              # 67 C++ unit tests (assert-style, no framework)
+./run_tests              # 79 C++ unit tests of the engine, parsers and sources (assert-style, no framework)
+./run_server_tests       # 32 server tests: JSON, URLs, settings, every route without a socket, a full live session
 python tests/run_tests.py   # 22 end-to-end tests of the real program and menu; writes results/test_results.md
 ```
 
@@ -81,7 +90,7 @@ python tests/run_tests.py   # 22 end-to-end tests of the real program and menu; 
 |---|---|
 | `core/` | All algorithms and data structures, traffic sources and parsers (C++) |
 | `cli/` | The `monitor` program: menu and commands |
-| `server/` | C++ REST and live-stream server (in progress, see `docs/ROADMAP.md`) |
+| `server/` | C++ REST and live-stream server: HTTP over sockets (Windows and Linux), API routes, monitor service |
 | `web/` | Browser front end: displays results only, no algorithms |
 | `tests/` | Unit tests, end-to-end tests, test data |
 | `scripts/` | Python data converters and figure scripts (data preparation only) |
