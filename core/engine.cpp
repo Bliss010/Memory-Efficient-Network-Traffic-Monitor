@@ -139,7 +139,19 @@ static void addAlert(Engine& e, std::vector<Alert>& list, ExactTable& alerted,
     }
     bool attacker = hashCount(e.winAttackers, ip) > 0;
     bool normal = !attacker && hashCount(e.winNormal, ip) > 0;
-    list.push_back(Alert{e.windowIndex, e.windowStart, ip, reason, value, attacker, normal});
+    Alert a{e.windowIndex, e.windowStart, ip, reason, value, attacker, normal};
+    if (&list == &e.r.exactAlerts) {                // evidence from the exact tables
+        a.flows = hashCount(e.winFlows, ip);
+        a.newConnections = hashCount(e.winNew, ip);
+        a.ports = hashCount(e.winPortCount, ip);
+        a.bytes = hashCount(e.winBytes, ip);
+    } else if (e.s.runApprox) {                     // evidence from the sketches
+        a.flows = cmsEstimate(e.cmsWinFlows, ip);
+        a.newConnections = cmsEstimate(e.cmsWinNew, ip);
+        a.ports = cmsEstimate(e.cmsWinPorts, ip);
+        a.bytes = cmsEstimate(e.cmsWinBytes, ip);
+    }
+    list.push_back(a);
     hashUpdate(alerted, ip, static_cast<long>(list.size()));
 }
 

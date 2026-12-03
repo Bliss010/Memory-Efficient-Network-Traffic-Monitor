@@ -70,7 +70,7 @@ int main() {
 
     std::string start = "dataset=tc04_spike.csv&speed=0&trees=0&scan=50&flood=1000000&window=1000";
     HttpResponse st = call(post("/api/session/start", start));
-    CHECK("POST /api/session/start", st.status == 200 && has(st.body, "\"running\":true"));
+    CHECK("POST /api/session/start is accepted", st.status == 200 && has(st.body, "\"dataset\":\"tc04_spike.csv\""));
     for (int i = 0; i < 50 && svc.running(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
     HttpResponse status = call(get("/api/status"));
     CHECK("Session ends and reports 200 records", !svc.running() && has(status.body, "\"records\":200"));
@@ -82,6 +82,12 @@ int main() {
     CHECK("Unknown alert id gives 404", call(post("/api/alerts/status", "id=12345&status=acknowledged")).status == 404);
     CHECK("Bad alert status gives 400", call(post("/api/alerts/status", "id=1&status=maybe")).status == 400);
     HttpResponse dev = call(get("/api/device", "ip=10.0.0.99"));
+    CHECK("Datasets report their format and whether they can be read",
+          has(ds.body, "\"format\":\"csv\"") && has(ds.body, "\"usable\":true"));
+    CHECK("Status shows the algorithms in use with real parameters",
+          has(status.body, "\"countMin\":{\"rows\":4") && has(status.body, "\"bloom\":{\"bits\":") &&
+          has(status.body, "\"hashTable\":{\"devices\":") && has(status.body, "\"thresholds\":{\"scan\":50"));
+    CHECK("Alerts carry their evidence (100 new connections)", has(al.body, "\"newConnections\":100"));
     CHECK("GET /api/device: exact and sketch counts agree (100)", has(dev.body, "\"exactFlows\":100") && has(dev.body, "\"sketchFlows\":100"));
 
     CHECK("POST /api/allow adds the device", has(call(post("/api/allow", "ip=10.0.0.99")).body, "10.0.0.99"));

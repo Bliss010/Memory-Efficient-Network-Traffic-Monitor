@@ -1,4 +1,7 @@
-# Memory-Efficient Network Traffic Monitor
+# Sketch-Radar
+
+**Network attack detection in kilobytes.** Sketch-Radar is a memory-efficient network traffic monitor: it watches traffic like a radar, using fixed-memory sketches (Count-Min Sketch and Bloom filters) instead of tables that grow without limit, and checks every answer against exact counting.
+
 
 **When are sketches good enough?** A C++ network monitor that detects infected devices twice, once with exact hash tables and once with fixed-memory sketches (Count-Min Sketch and Bloom filters), and measures how small the sketches can get before real attacks are missed.
 
@@ -54,8 +57,12 @@ Live formats carry no attack labels; their records are processed but not scored.
 
 ### Web server (REST API and live stream)
 ```bash
-./monitor-server            # then open http://localhost:8080/
+./monitor-server            # then open http://localhost:8080/console.html
 ```
+The **analyst console** (`web/console.html`) connects to the server: pick a dataset and settings (or a preset),
+start a live session, and watch alerts, top talkers, memory and Bloom filter health update every window.
+Acknowledge alerts, mark false alarms, allow-list known servers, and look up any device.
+
 The server is our own HTTP code in C++ (no third-party library). It runs live sessions on any dataset in `data/`,
 streams every window to the browser, keeps an alert log with analyst actions (acknowledge, false alarm, allow-list),
 and answers device lookups from both the exact tables and the sketches. Every route is in `docs/API.md`.

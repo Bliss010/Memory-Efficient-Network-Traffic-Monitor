@@ -58,6 +58,8 @@ struct Alert {
     long value;           // new connections (scan) or flows (flood) in the window
     bool isAttacker;      // sent labeled attack flows in this window
     bool isKnownNormal;   // sent verified-normal flows (and no attack flows) in this window
+    // What the device did in the window, from the same side (exact tables or sketches) that raised the alert.
+    long long flows = 0, newConnections = 0, ports = 0, bytes = 0;
 };
 
 struct WindowSummary {
