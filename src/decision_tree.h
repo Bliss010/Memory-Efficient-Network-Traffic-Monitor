@@ -35,6 +35,9 @@ struct DecisionTree {
     float decision = 0.5f;      // alert when the leaf's attack probability is at least this
 };
 
+// Turns one device's window counts into the tree's 7 features.
+void featuresFromCounts(double flows, double fresh, double bytes, double ports, float* x);
+
 // Reads a features CSV (made by "monitor features") and builds samples from one side.
 // Rows with label 2 (unverified background traffic) are skipped.
 bool loadSamples(const std::string& path, const std::string& side, std::vector<Sample>& out, std::string& error);

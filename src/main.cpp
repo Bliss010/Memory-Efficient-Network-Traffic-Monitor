@@ -8,6 +8,7 @@
 //   monitor test F.csv --model tree.txt      -> precision, recall, F1, hosts caught
 //   monitor mlsweep TEST.csv TRAIN.csv [...] -> detection vs. sketch memory (16 KB to 4 MB)
 // Options: --mem KB --scan N --flood N --window SEC --bloom never|reset|rotate --k N --runs N --out PATH
+//          --model-exact tree_exact.txt --model-approx tree_approx.txt  (run: alerts from decision trees)
 #include <chrono>
 #include <cstdio>
 #include <cmath>
@@ -58,6 +59,7 @@ static std::string optSide = "exact", optModel;
 static int optDepth = 6;
 static double optWeight = 10;
 static float optThreshold = -1;   // -1 = keep the model's own setting
+static std::string optModelExact, optModelApprox;
 
 static bool parseOptions(int argc, char** argv, int start, EngineSettings& s, std::vector<std::string>& files,
                          int& runs, std::string& outPath) {
@@ -75,6 +77,8 @@ static bool parseOptions(int argc, char** argv, int start, EngineSettings& s, st
             else if (a == "--out" && next(v)) outPath = v;
             else if (a == "--side" && next(v)) optSide = v;
             else if (a == "--model" && next(v)) optModel = v;
+            else if (a == "--model-exact" && next(v)) optModelExact = v;
+            else if (a == "--model-approx" && next(v)) optModelApprox = v;
             else if (a == "--depth" && next(v)) optDepth = std::stoi(v);
             else if (a == "--weight" && next(v)) optWeight = std::stod(v);
             else if (a == "--threshold" && next(v)) optThreshold = std::stof(v);
@@ -89,6 +93,15 @@ static bool parseOptions(int argc, char** argv, int start, EngineSettings& s, st
 // ---------- monitor run ----------
 static int commandRun(EngineSettings s, const std::vector<std::string>& files, std::string outPath) {
     if (files.size() != 1) { std::cerr << "Usage: monitor run FILE [options]\n"; return 1; }
+    DecisionTree treeE, treeA;
+    if (!optModelExact.empty()) {
+        if (!loadTree(treeE, optModelExact) || treeE.side != "exact") { std::cerr << "Could not read exact model " << optModelExact << "\n"; return 1; }
+        s.treeExact = &treeE;
+    }
+    if (!optModelApprox.empty()) {
+        if (!loadTree(treeA, optModelApprox) || treeA.side != "approx") { std::cerr << "Could not read approx model " << optModelApprox << "\n"; return 1; }
+        s.treeApprox = &treeA;
+    }
     EngineResults r;
     long bad = 0;
     std::string error;
@@ -109,15 +122,23 @@ static double stdev(const std::vector<double>& v) {
     return v.size() > 1 ? std::sqrt(s / (v.size() - 1)) : 0;
 }
 
-static int commandBench(EngineSettings base, const std::vector<std::string>& files, int runs) {
+static std::string joinNames(const std::vector<std::string>& files, size_t from) {
+    std::string out;
+    for (size_t i = from; i < files.size(); i++) out += (i > from ? "_" : "") + baseName(files[i]);
+    return out;
+}
+
+static int commandBench(EngineSettings base, const std::vector<std::string>& files, int runs, std::string outPath) {
     if (files.empty()) { std::cerr << "Usage: monitor bench FILE1 FILE2 FILE3 [options]\n"; return 1; }
     const long memories[] = {16, 32, 64, 128, 256, 512, 1024};
     const int modes[] = {BLOOM_NEVER, BLOOM_RESET, BLOOM_ROTATE};
-    std::ofstream csv("results/benchmark_ctu13.csv");
-    std::ofstream json("results/benchmark_ctu13.json");
+    if (outPath.empty()) outPath = "results/benchmark_" + joinNames(files, 0) + ".csv";
+    std::string jsonPath = outPath.substr(0, outPath.size() >= 4 && outPath.substr(outPath.size() - 4) == ".csv" ? outPath.size() - 4 : outPath.size()) + ".json";
+    std::ofstream csv(outPath);
+    std::ofstream json(jsonPath);
     if (!csv || !json) { std::cerr << "Could not write to results/ (does the folder exist?)\n"; return 1; }
     csv << "dataset,records,memory_kb,bloom_mode,exact_ns_per_record,exact_ns_sd,approx_ns_per_record,approx_ns_sd,"
-           "exact_bytes,approx_bytes,cms_are,cms_max_overcount,cms_undercounts,topk_matches,bloom_missed_pct,"
+           "exact_bytes,approx_bytes,cms_are,cms_weighted_error,cms_max_overcount,cms_undercounts,topk_matches,bloom_missed_pct,"
            "exact_precision,exact_recall,exact_f1,exact_hosts_caught,approx_precision,approx_recall,approx_f1,"
            "approx_hosts_caught,approx_false_hosts,total_attackers\n";
     json << "{\"settings\":{\"scanThreshold\":" << base.scanThreshold << ",\"floodThreshold\":" << base.floodThreshold
@@ -150,14 +171,14 @@ static int commandBench(EngineSettings base, const std::vector<std::string>& fil
                 double missed = r.trulyNewConnections ? 100.0 * r.bloomMissedNew / r.trulyNewConnections : 0;
                 csv << name << "," << recs.size() << "," << mem << "," << bloomModeName(mode) << ","
                     << average(exactNs) << "," << stdev(exactNs) << "," << average(approxNs) << "," << stdev(approxNs) << ","
-                    << r.exactPeakBytes << "," << r.approxBytes << "," << r.cmsAverageRelativeError << "," << r.cmsMaxOvercount << ","
+                    << r.exactPeakBytes << "," << r.approxBytes << "," << r.cmsAverageRelativeError << "," << r.cmsWeightedError << "," << r.cmsMaxOvercount << ","
                     << r.cmsUndercounts << "," << r.topkMatches << "," << missed << ","
                     << r.exact.precision() << "," << r.exact.recall() << "," << r.exact.f1() << "," << r.exact.hostsCaught << ","
                     << r.approx.precision() << "," << r.approx.recall() << "," << r.approx.f1() << "," << r.approx.hostsCaught << ","
                     << r.approx.falseHosts << "," << r.totalAttackers << "\n";
                 json << (firstRow ? "" : ",") << "{\"dataset\":\"" << name << "\",\"records\":" << recs.size() << ",\"memoryKB\":" << mem
                      << ",\"bloomMode\":\"" << bloomModeName(mode) << "\",\"exactNs\":" << average(exactNs) << ",\"approxNs\":" << average(approxNs)
-                     << ",\"exactBytes\":" << r.exactPeakBytes << ",\"approxBytes\":" << r.approxBytes << ",\"cmsARE\":" << r.cmsAverageRelativeError
+                     << ",\"exactBytes\":" << r.exactPeakBytes << ",\"approxBytes\":" << r.approxBytes << ",\"cmsARE\":" << r.cmsAverageRelativeError << ",\"cmsWeightedError\":" << r.cmsWeightedError
                      << ",\"bloomMissedPct\":" << missed << ",\"topkMatches\":" << r.topkMatches
                      << ",\"exactF1\":" << r.exact.f1() << ",\"exactRecall\":" << r.exact.recall() << ",\"exactPrecision\":" << r.exact.precision()
                      << ",\"approxF1\":" << r.approx.f1() << ",\"approxRecall\":" << r.approx.recall() << ",\"approxPrecision\":" << r.approx.precision()
@@ -165,14 +186,14 @@ static int commandBench(EngineSettings base, const std::vector<std::string>& fil
                 firstRow = false;
                 if (mode == BLOOM_ROTATE)
                     std::cout << "  " << std::setw(5) << mem << " KB: approx " << std::setprecision(1) << average(approxNs)
-                              << " ns/record, F1 exact " << std::setprecision(3) << r.exact.f1() << " vs approx " << r.approx.f1()
-                              << ", Bloom missed " << std::setprecision(2) << missed << "%, CMS error " << std::setprecision(4)
-                              << r.cmsAverageRelativeError << "\n";
+                              << " ns/record, threshold F1 exact " << std::setprecision(3) << r.exact.f1() << " vs approx " << r.approx.f1()
+                              << ", Bloom missed " << std::setprecision(2) << missed << "%, CMS weighted error " << std::setprecision(2)
+                              << 100 * r.cmsWeightedError << "%\n";
             }
         }
     }
     json << "]}\n";
-    std::cout << "\nSaved results/benchmark_ctu13.csv and results/benchmark_ctu13.json\n";
+    std::cout << "\nSaved " << outPath << " and " << jsonPath << "\n";
     return 0;
 }
 
@@ -325,11 +346,13 @@ static bool makeFeatureFile(const std::string& data, const std::string& out, Eng
 
 // Usage: monitor mlsweep TEST.csv TRAIN1.csv [TRAIN2.csv ...] [--window 10]
 // The first file is the test scenario; the rest are training scenarios.
-static int commandMlSweep(EngineSettings base, const std::vector<std::string>& files) {
+static int commandMlSweep(EngineSettings base, const std::vector<std::string>& files, std::string outPath) {
     if (files.size() < 2) { std::cerr << "Usage: monitor mlsweep TEST.csv TRAIN.csv [MORE_TRAIN.csv ...]\n"; return 1; }
     const long memories[] = {16, 64, 256, 1024, 4096};
-    std::ofstream csv("results/ml_memory_sweep.csv");
-    if (!csv) { std::cerr << "Could not write results/ml_memory_sweep.csv\n"; return 1; }
+    if (outPath.empty())
+        outPath = "results/mlsweep_test-" + baseName(files[0]) + "_train-" + joinNames(files, 1) + "_" + bloomModeName(base.bloomMode) + ".csv";
+    std::ofstream csv(outPath);
+    if (!csv) { std::cerr << "Could not write " << outPath << "\n"; return 1; }
     csv << "test,memory_kb,side,precision,recall,f1,fpr,hosts_caught,hosts_total,false_hosts,sketch_bytes\n";
     std::string testName = baseName(files[0]);
     std::cout << "Test: " << files[0] << "   Train:";
@@ -382,7 +405,7 @@ static int commandMlSweep(EngineSettings base, const std::vector<std::string>& f
     }
     std::remove("results/tmp_test.csv");
     for (size_t i = 1; i < files.size(); i++) std::remove(("results/tmp_train_" + std::to_string(i) + ".csv").c_str());
-    std::cout << "\nSaved results/ml_memory_sweep.csv\n";
+    std::cout << "\nSaved " << outPath << "\n";
     return 0;
 }
 
@@ -473,12 +496,12 @@ int main(int argc, char** argv) {
     std::string outPath;
     if (!parseOptions(argc, argv, 2, s, files, runs, outPath)) { std::cerr << "Invalid options.\n"; return 1; }
     if (cmd == "run") return commandRun(s, files, outPath);
-    if (cmd == "bench") return commandBench(s, files, runs);
+    if (cmd == "bench") return commandBench(s, files, runs, outPath);
     if (cmd == "sweep") return commandSweep(s, files);
     if (cmd == "features") return commandFeatures(s, files, outPath);
     if (cmd == "train") return commandTrain(files, optSide, optDepth, outPath);
     if (cmd == "test") return commandTest(files, optModel);
-    if (cmd == "mlsweep") return commandMlSweep(s, files);
+    if (cmd == "mlsweep") return commandMlSweep(s, files, outPath);
     std::cerr << "Unknown command. Use: run, bench, sweep, features, train, or test (or no arguments for the menu).\n";
     return 1;
 }

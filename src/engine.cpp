@@ -76,24 +76,41 @@ static void closeWindow(Engine& e) {
                     static_cast<int>(e.winAttackers.size), 0, 0, 0, 0, 0.0};
     size_t exactStart = e.r.exactAlerts.size(), approxStart = e.r.approxAlerts.size();
 
-    if (e.s.runExact) {
-        tableForEach(e.winNew, [&](const std::string& ip, long n) {
-            if (n > e.s.scanThreshold) addAlert(e, e.r.exactAlerts, e.alertedE, ip, "scan", n);
+    if (e.s.treeExact != nullptr || e.s.treeApprox != nullptr) {
+        // Decision-tree detection: one prediction per device seen in this window
+        tableForEach(e.winFlows, [&](const std::string& ip, long flows) {
+            Sample smp;
+            if (e.s.treeExact != nullptr && e.s.runExact) {
+                featuresFromCounts(flows, hashCount(e.winNew, ip), hashCount(e.winBytes, ip), hashCount(e.winPortCount, ip), smp.x);
+                if (predict(*e.s.treeExact, smp)) addAlert(e, e.r.exactAlerts, e.alertedE, ip, "tree", flows);
+            }
+            if (e.s.treeApprox != nullptr && e.s.runApprox) {
+                long f = cmsEstimate(e.cmsWinFlows, ip);
+                featuresFromCounts(f, cmsEstimate(e.cmsWinNew, ip), cmsEstimate(e.cmsWinBytes, ip), cmsEstimate(e.cmsWinPorts, ip), smp.x);
+                if (predict(*e.s.treeApprox, smp)) addAlert(e, e.r.approxAlerts, e.alertedA, ip, "tree", f);
+            }
         });
-        tableForEach(e.winFlows, [&](const std::string& ip, long n) {
-            if (n > e.s.floodThreshold) addAlert(e, e.r.exactAlerts, e.alertedE, ip, "flood", n);
-        });
-    }
-    if (e.s.runApprox) {
-        for (int i = 0; i < e.candNew.size; i++)
-            if (e.candNew.items[i].count > e.s.scanThreshold)
-                addAlert(e, e.r.approxAlerts, e.alertedA, e.candNew.items[i].ip, "scan",
-                         e.candNew.items[i].count);
-        for (int i = 0; i < e.candFlows.size; i++)
-            if (e.candFlows.items[i].count > e.s.floodThreshold)
-                addAlert(e, e.r.approxAlerts, e.alertedA, e.candFlows.items[i].ip, "flood",
-                         e.candFlows.items[i].count);
-        w.bloomFill = bloomFillRatio(*e.bloomCur);
+        if (e.s.runApprox) w.bloomFill = bloomFillRatio(*e.bloomCur);
+    } else {                                   // fixed thresholds
+        if (e.s.runExact) {
+            tableForEach(e.winNew, [&](const std::string& ip, long n) {
+                if (n > e.s.scanThreshold) addAlert(e, e.r.exactAlerts, e.alertedE, ip, "scan", n);
+            });
+            tableForEach(e.winFlows, [&](const std::string& ip, long n) {
+                if (n > e.s.floodThreshold) addAlert(e, e.r.exactAlerts, e.alertedE, ip, "flood", n);
+            });
+        }
+        if (e.s.runApprox) {
+            for (int i = 0; i < e.candNew.size; i++)
+                if (e.candNew.items[i].count > e.s.scanThreshold)
+                    addAlert(e, e.r.approxAlerts, e.alertedA, e.candNew.items[i].ip, "scan",
+                             e.candNew.items[i].count);
+            for (int i = 0; i < e.candFlows.size; i++)
+                if (e.candFlows.items[i].count > e.s.floodThreshold)
+                    addAlert(e, e.r.approxAlerts, e.alertedA, e.candFlows.items[i].ip, "flood",
+                             e.candFlows.items[i].count);
+            w.bloomFill = bloomFillRatio(*e.bloomCur);
+        }
     }
 
     if (e.s.evaluate) {
@@ -262,16 +279,19 @@ void engineEnd(Engine& e) {
                           topkMemoryBytes(e.candNew) + topkMemoryBytes(e.candFlows);
     }
     if (e.s.evaluate && e.s.runExact && e.s.runApprox) {
-        double sum = 0;
+        double sum = 0, over = 0, total = 0;
         long n = 0;
         tableForEach(e.devices, [&](const std::string& ip, long truth) {
             long est = cmsEstimate(e.cmsDevices, ip);
             sum += double(est - truth) / truth;
+            over += double(est - truth);
+            total += double(truth);
             if (est - truth > e.r.cmsMaxOvercount) e.r.cmsMaxOvercount = est - truth;
             if (est < truth) e.r.cmsUndercounts++;
             n++;
         });
         e.r.cmsAverageRelativeError = n ? sum / n : 0;
+        e.r.cmsWeightedError = total > 0 ? over / total : 0;
         for (const DeviceCount& a : e.r.topApprox)
             for (const DeviceCount& x : e.r.topExact)
                 if (a.ip == x.ip) { e.r.topkMatches++; break; }
