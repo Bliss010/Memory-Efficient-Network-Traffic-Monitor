@@ -116,7 +116,7 @@ int LineParser::parseZeek(const std::string& line, Record& rec) {
     rec.dst = f[cdst];
     rec.dstPort = static_cast<int>(port);
     rec.protocol = cproto >= 0 ? protoNumber(f[cproto]) : 0;
-    rec.bytes = static_cast<long>(ob + rb);
+    rec.bytes = static_cast<long long>(ob + rb);
     rec.label = 2;
     return 1;
 }
@@ -137,7 +137,7 @@ int LineParser::parseTshark(const std::string& line, Record& rec) {
     rec.dst = dst;
     rec.dstPort = static_cast<int>(port);
     rec.protocol = static_cast<int>(proto);
-    rec.bytes = static_cast<long>(len);
+    rec.bytes = static_cast<long long>(len);
     rec.label = 2;
     return 1;
 }
@@ -179,7 +179,7 @@ int LineParser::parseNfdump(const std::string& line, Record& rec) {
     rec.dst = dst;
     rec.dstPort = static_cast<int>(port);
     rec.protocol = (cpr >= 0 && cpr < static_cast<int>(f.size())) ? protoNumber(trim(f[cpr])) : 0;
-    rec.bytes = static_cast<long>(bytes);
+    rec.bytes = static_cast<long long>(bytes);
     rec.label = 2;
     return 1;
 }

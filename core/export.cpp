@@ -103,6 +103,11 @@ bool saveDashboardJson(const std::string& path, const std::string& dataset,
                        const EngineSettings& s, const EngineResults& r, std::ostream& err) {
     std::ofstream o(path);
     if (!o) { err << "Could not write " << path << "\n"; return false; }
+    writeDashboardJson(o, dataset, s, r);
+    return true;
+}
+
+void writeDashboardJson(std::ostream& o, const std::string& dataset, const EngineSettings& s, const EngineResults& r) {
     o << std::setprecision(6);
     o << "{\"dataset\":\"" << dataset << "\",";
     o << "\"settings\":{\"memoryKB\":" << s.memoryKB << ",\"k\":" << s.k << ",\"scanThreshold\":" << s.scanThreshold
@@ -135,5 +140,4 @@ bool saveDashboardJson(const std::string& path, const std::string& dataset,
     o << ",\"approxAlerts\":";
     writeAlerts(o, r.approxAlerts);
     o << "}\n";
-    return true;
 }

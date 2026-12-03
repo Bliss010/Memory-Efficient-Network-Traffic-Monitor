@@ -11,7 +11,7 @@ struct Record {
     std::string dst;
     int dstPort = 0;
     int protocol = 0;
-    long bytes = 0;
+    long long bytes = 0;   // 64-bit: on Windows a long is only 32 bits
     int label = 0;   // 1 = attack flow, 0 = verified normal, 2 = unverified (not scored)
 };
 

@@ -319,7 +319,8 @@ void engineProcess(Engine& e, const Record& rec) {
 
         cmsUpdate(e.cmsWinFlows, rec.src);
         topkUpdate(e.candFlows, rec.src, cmsEstimate(e.cmsWinFlows, rec.src));
-        cmsUpdate(e.cmsWinBytes, rec.src, static_cast<unsigned int>(rec.bytes > 4000000000L ? 4000000000L : rec.bytes));
+        unsigned long long b = static_cast<unsigned long long>(rec.bytes);
+        cmsUpdate(e.cmsWinBytes, rec.src, b > 4000000000ULL ? 4000000000u : static_cast<unsigned int>(b));
         if (!bloomContains(e.bloomPorts, portKey)) {
             bloomInsert(e.bloomPorts, portKey);
             cmsUpdate(e.cmsWinPorts, rec.src);

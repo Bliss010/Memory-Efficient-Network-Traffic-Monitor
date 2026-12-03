@@ -26,9 +26,22 @@ target_link_libraries(snm_core PUBLIC Threads::Threads)
 add_executable(monitor cli/main.cpp)
 target_link_libraries(monitor PRIVATE snm_core)
 
-# Unit tests
+# REST API and live-stream server (our own HTTP code, no third-party library)
+add_library(snm_server STATIC server/api.cpp server/http_server.cpp server/json.cpp server/monitor_service.cpp)
+target_include_directories(snm_server PUBLIC server)
+target_link_libraries(snm_server PUBLIC snm_core)
+if(WIN32)
+  target_link_libraries(snm_server PUBLIC ws2_32)
+endif()
+add_executable(monitor-server server/main.cpp)
+target_link_libraries(monitor-server PRIVATE snm_server)
+
+# Tests
 add_executable(run_tests tests/test_engine.cpp)
 target_link_libraries(run_tests PRIVATE snm_core)
+add_executable(run_server_tests tests/test_server.cpp)
+target_link_libraries(run_server_tests PRIVATE snm_server)
 
 enable_testing()
 add_test(NAME unit-tests COMMAND run_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+add_test(NAME server-tests COMMAND run_server_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

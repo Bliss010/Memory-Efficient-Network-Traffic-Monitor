@@ -124,7 +124,7 @@ int main() {
             tableInit(t, 64);
             for (const Record& rec : recs) { cmsUpdate(c, rec.src); hashUpdate(t, rec.src); }
             long under = 0;
-            tableForEach(t, [&](const std::string& ip, long truth) { if (cmsEstimate(c, ip) < truth) under++; });
+            tableForEach(t, [&](const std::string& ip, long truth) { if (static_cast<long long>(cmsEstimate(c, ip)) < truth) under++; });
             CHECK("Count-Min never undercounts (" + std::to_string(kb) + " KB)", under == 0);
             CHECK("Count-Min memory fits the budget (" + std::to_string(kb) + " KB)", cmsMemoryBytes(c) <= static_cast<size_t>(kb) * 1024);
             cmsFree(c);
@@ -343,6 +343,18 @@ int main() {
         s.minFlows = 1000;
         runRecords(readAll("tc04_spike.csv"), s, res);
         CHECK("Devices with too few flows are not alerted on", res.exactAlerts.empty());
+    }
+
+    // ---------- 64-bit byte counts (a long is only 32 bits on Windows) ----------
+    {
+        Record big;
+        CHECK("A 5 GB flow parses without overflow", parseLine("1,a,b,80,6,5000000000,0", big) && big.bytes == 5000000000LL);
+        ExactTable t;
+        tableInit(t, 8);
+        hashUpdate(t, "a", 3000000000LL);
+        hashUpdate(t, "a", 3000000000LL);
+        CHECK("Exact table totals past 4 billion stay correct", hashCount(t, "a") == 6000000000LL);
+        tableFree(t);
     }
 
     // ---------- reorder buffer and allow-list ----------
