@@ -8,7 +8,7 @@ const char* FEATURE_NAMES[NUM_FEATURES] = {"flows", "new_connections", "bytes", 
                                           "new_per_flow", "bytes_per_flow", "ports_per_flow"};
 
 // Turns the four counts into the 7 features used by the tree.
-static void makeFeatures(double flows, double fresh, double bytes, double ports, float* x) {
+void featuresFromCounts(double flows, double fresh, double bytes, double ports, float* x) {
     double f = flows > 0 ? flows : 1;
     x[0] = static_cast<float>(flows);
     x[1] = static_cast<float>(fresh);
@@ -38,7 +38,7 @@ bool loadSamples(const std::string& path, const std::string& side, std::vector<S
             s.ip = f[1];
             s.label = std::stoi(f[2]);
             if (s.label == 2) continue;      // unverified: not used for training or scoring
-            makeFeatures(std::stod(f[offset]), std::stod(f[offset + 1]), std::stod(f[offset + 2]),
+            featuresFromCounts(std::stod(f[offset]), std::stod(f[offset + 1]), std::stod(f[offset + 2]),
                          std::stod(f[offset + 3]), s.x);
         } catch (...) { continue; }
         out.push_back(s);

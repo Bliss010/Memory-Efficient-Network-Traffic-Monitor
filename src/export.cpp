@@ -15,9 +15,12 @@ void printSummary(std::ostream& out, const EngineSettings& s, const EngineResult
     out << "Records: " << r.records << "   attack flows: " << r.attackFlows
         << "   infected hosts: " << r.totalAttackers << "   windows: " << r.windows
         << " (" << s.windowSeconds << " s each)\n";
-    out << "Settings: memory " << s.memoryKB << " KB, scan > " << s.scanThreshold
-        << " new connections, flood > " << s.floodThreshold << " flows, Bloom "
-        << bloomModeName(s.bloomMode) << "\n";
+    if (s.treeExact || s.treeApprox)
+        out << "Settings: memory " << s.memoryKB << " KB, alerts from decision trees, Bloom " << bloomModeName(s.bloomMode) << "\n";
+    else
+        out << "Settings: memory " << s.memoryKB << " KB, scan > " << s.scanThreshold
+            << " new connections, flood > " << s.floodThreshold << " flows, Bloom "
+            << bloomModeName(s.bloomMode) << "\n";
     out << "Run time: " << std::setprecision(2) << r.seconds << " s\n";
 
     auto printTop = [&](const char* name, const std::vector<DeviceCount>& top) {
@@ -42,14 +45,19 @@ void printSummary(std::ostream& out, const EngineSettings& s, const EngineResult
         if (s.runApprox) printDet("approximate", r.approx);
     }
     out << "\nMemory\n";
-    if (s.runExact) out << "  exact (peak):  " << r.exactPeakBytes << " bytes\n";
-    if (s.runApprox) out << "  approximate:   " << r.approxBytes << " bytes (fixed)\n";
+    out << std::setprecision(2);
+    if (s.runExact) out << "  exact (peak):  " << r.exactPeakBytes << " bytes (" << r.exactPeakBytes / 1e6 << " MB)\n";
+    if (s.runApprox) out << "  approximate:   " << r.approxBytes << " bytes (" << std::setprecision(0) << r.approxBytes / 1e3 << " KB, fixed)\n" << std::setprecision(2);
+    if (s.runExact && s.runApprox && r.approxBytes > 0)
+        out << "  the sketches use " << double(r.exactPeakBytes) / r.approxBytes << " times less memory\n";
     if (s.evaluate && s.runExact && s.runApprox) {
         out << std::setprecision(4);
         out << "\nApproximate vs exact\n";
-        out << "  Count-Min average relative error: " << r.cmsAverageRelativeError
-            << "   biggest overcount: " << r.cmsMaxOvercount
-            << "   undercounts: " << r.cmsUndercounts << "\n";
+        out << "  Count-Min weighted error (total overcount / total count): " << pct(r.cmsWeightedError)
+            << "   biggest overcount: " << r.cmsMaxOvercount << "   undercounts: " << r.cmsUndercounts << "\n";
+        out << "  Count-Min average relative error per device: " << r.cmsAverageRelativeError;
+        if (r.cmsAverageRelativeError > 1) out << "  (large because most devices have only 1-2 flows)";
+        out << "\n";
         out << "  Top-" << s.k << " devices matching exact: " << r.topkMatches << "/" << r.topExact.size() << "\n";
         double missed = r.trulyNewConnections ? double(r.bloomMissedNew) / r.trulyNewConnections : 0;
         out << "  New connections the Bloom filter wrongly called \"seen\": " << r.bloomMissedNew
@@ -99,11 +107,12 @@ bool saveDashboardJson(const std::string& path, const std::string& dataset,
     o << "{\"dataset\":\"" << dataset << "\",";
     o << "\"settings\":{\"memoryKB\":" << s.memoryKB << ",\"k\":" << s.k << ",\"scanThreshold\":" << s.scanThreshold
       << ",\"floodThreshold\":" << s.floodThreshold << ",\"windowSeconds\":" << s.windowSeconds
-      << ",\"bloomMode\":\"" << bloomModeName(s.bloomMode) << "\"},";
+      << ",\"bloomMode\":\"" << bloomModeName(s.bloomMode) << "\",\"detector\":\""
+      << ((s.treeExact || s.treeApprox) ? "decision tree" : "thresholds") << "\"},";
     o << "\"summary\":{\"records\":" << r.records << ",\"attackFlows\":" << r.attackFlows
       << ",\"totalAttackers\":" << r.totalAttackers << ",\"windows\":" << r.windows << ",\"seconds\":" << r.seconds
       << ",\"exactPeakBytes\":" << r.exactPeakBytes << ",\"approxBytes\":" << r.approxBytes
-      << ",\"cmsARE\":" << r.cmsAverageRelativeError << ",\"cmsMaxOvercount\":" << r.cmsMaxOvercount
+      << ",\"cmsARE\":" << r.cmsAverageRelativeError << ",\"cmsWeightedError\":" << r.cmsWeightedError << ",\"cmsMaxOvercount\":" << r.cmsMaxOvercount
       << ",\"cmsUndercounts\":" << r.cmsUndercounts << ",\"topkMatches\":" << r.topkMatches
       << ",\"trulyNew\":" << r.trulyNewConnections << ",\"bloomMissedNew\":" << r.bloomMissedNew << ",\"exact\":";
     writeDetection(o, r.exact);

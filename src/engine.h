@@ -10,6 +10,7 @@
 #include "count_min_sketch.h"
 #include "approx_topk.h"
 #include "bloom_filter.h"
+#include "decision_tree.h"
 
 // How the Bloom filter is reset between time windows.
 enum BloomMode { BLOOM_NEVER = 0, BLOOM_RESET = 1, BLOOM_ROTATE = 2 };
@@ -27,13 +28,15 @@ struct EngineSettings {
     int bloomMode = BLOOM_ROTATE;
     int candidates = 64;           // size of the approximate per-window candidate lists
     std::ostream* featuresOut = nullptr;   // if set, one feature row per device per window
+    const DecisionTree* treeExact = nullptr;    // if set, alerts come from these trees instead of thresholds
+    const DecisionTree* treeApprox = nullptr;
 };
 
 struct Alert {
     long window;
     double time;
     std::string ip;
-    std::string reason;   // "scan", "flood", or "scan+flood"
+    std::string reason;   // "scan", "flood", "scan+flood", or "tree"
     long value;           // new connections (scan) or flows (flood) in the window
     bool isAttacker;      // sent labeled attack flows in this window
     bool isKnownNormal;   // sent verified-normal flows (and no attack flows) in this window
@@ -67,7 +70,8 @@ struct EngineResults {
     size_t exactPeakBytes = 0;
     size_t approxBytes = 0;
     // accuracy of approximate vs exact
-    double cmsAverageRelativeError = 0;
+    double cmsAverageRelativeError = 0;   // mean over devices of (estimate - true) / true
+    double cmsWeightedError = 0;          // total overcount / total true count (size-aware)
     long cmsMaxOvercount = 0;
     long cmsUndercounts = 0;
     int topkMatches = 0;
