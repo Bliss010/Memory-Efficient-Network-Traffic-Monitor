@@ -1,0 +1,10 @@
+data/
+results/features_*.csv
+results/tmp_*.csv
+results/dashboard_*.json
+monitor
+monitor.exe
+run_tests
+*.exe
+*.o
+.vscode/

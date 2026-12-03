@@ -1,0 +1,340 @@
+#include "engine.h"
+#include "min_heap.h"
+#include <chrono>
+#include <cmath>
+#include <fstream>
+
+std::string bloomModeName(int mode) {
+    if (mode == BLOOM_NEVER) return "never";
+    if (mode == BLOOM_RESET) return "reset";
+    return "rotate";
+}
+
+static long kb(long bytes) { return bytes / 1024 > 0 ? bytes / 1024 : 1; }
+
+bool engineBegin(Engine& e, const EngineSettings& s) {
+    if (s.memoryKB < 8 || s.k < 1 || s.windowSeconds <= 0 || s.scanThreshold < 0 ||
+        s.floodThreshold < 0 || s.candidates < 1)
+        return false;
+    e.s = s;
+    e.r = EngineResults();
+    e.started = false;
+    e.windowIndex = 0;
+    e.windowFlows = e.windowAttackFlows = 0;
+
+    ExactTable* tables[] = {&e.devices, &e.pairs, &e.winNew, &e.winFlows, &e.winBytes, &e.winPorts,
+                            &e.winPortCount, &e.winAttackers, &e.winNormal, &e.allAttackers, &e.alertedE,
+                            &e.alertedA, &e.caughtE, &e.caughtA, &e.falseE, &e.falseA};
+    for (ExactTable* t : tables) tableInit(*t, 1024);
+
+    if (s.runApprox) {
+        // Memory split of the budget: 40% connection Bloom filter(s), 20% device sketch,
+        // 10% each for the per-window flow, new-connection, and byte sketches,
+        // 5% each for the per-window port Bloom filter and port-count sketch.
+        long budget = s.memoryKB * 1024;
+        cmsInit(e.cmsDevices, kb(budget / 5), 4);
+        cmsInit(e.cmsWinFlows, kb(budget / 10), 4);
+        cmsInit(e.cmsWinNew, kb(budget / 10), 4);
+        cmsInit(e.cmsWinBytes, kb(budget / 10), 4);
+        cmsInit(e.cmsWinPorts, kb(budget / 20), 4);
+        bloomInit(e.bloomPorts, static_cast<size_t>(budget / 20), 4);
+        topkInit(e.topDevices, s.k);
+        topkInit(e.candNew, s.candidates);
+        topkInit(e.candFlows, s.candidates);
+        size_t bloomBytes = static_cast<size_t>(budget * 2 / 5);
+        if (s.bloomMode == BLOOM_ROTATE) {
+            bloomInit(e.bloomA, bloomBytes / 2, 4);
+            bloomInit(e.bloomB, bloomBytes / 2, 4);
+        } else {
+            bloomInit(e.bloomA, bloomBytes, 4);
+        }
+        e.bloomCur = &e.bloomA;
+        e.bloomPrev = (s.bloomMode == BLOOM_ROTATE) ? &e.bloomB : nullptr;
+    }
+    return true;
+}
+
+// Adds an alert once per device per window (merging the two reasons).
+static void addAlert(Engine& e, std::vector<Alert>& list, ExactTable& alerted,
+                     const std::string& ip, const std::string& reason, long value) {
+    long index = hashCount(alerted, ip);
+    if (index > 0) {
+        Alert& a = list[index - 1];
+        if (a.reason != reason) a.reason = "scan+flood";
+        if (reason == "scan") a.value = value;
+        return;
+    }
+    bool attacker = hashCount(e.winAttackers, ip) > 0;
+    bool normal = !attacker && hashCount(e.winNormal, ip) > 0;
+    list.push_back(Alert{e.windowIndex, e.windowStart, ip, reason, value, attacker, normal});
+    hashUpdate(alerted, ip, static_cast<long>(list.size()));
+}
+
+// detectSpike + matchLabels for one closed window.
+static void closeWindow(Engine& e) {
+    WindowSummary w{e.windowIndex, e.windowStart, e.windowFlows, e.windowAttackFlows,
+                    static_cast<int>(e.winAttackers.size), 0, 0, 0, 0, 0.0};
+    size_t exactStart = e.r.exactAlerts.size(), approxStart = e.r.approxAlerts.size();
+
+    if (e.s.runExact) {
+        tableForEach(e.winNew, [&](const std::string& ip, long n) {
+            if (n > e.s.scanThreshold) addAlert(e, e.r.exactAlerts, e.alertedE, ip, "scan", n);
+        });
+        tableForEach(e.winFlows, [&](const std::string& ip, long n) {
+            if (n > e.s.floodThreshold) addAlert(e, e.r.exactAlerts, e.alertedE, ip, "flood", n);
+        });
+    }
+    if (e.s.runApprox) {
+        for (int i = 0; i < e.candNew.size; i++)
+            if (e.candNew.items[i].count > e.s.scanThreshold)
+                addAlert(e, e.r.approxAlerts, e.alertedA, e.candNew.items[i].ip, "scan",
+                         e.candNew.items[i].count);
+        for (int i = 0; i < e.candFlows.size; i++)
+            if (e.candFlows.items[i].count > e.s.floodThreshold)
+                addAlert(e, e.r.approxAlerts, e.alertedA, e.candFlows.items[i].ip, "flood",
+                         e.candFlows.items[i].count);
+        w.bloomFill = bloomFillRatio(*e.bloomCur);
+    }
+
+    if (e.s.evaluate) {
+        auto score = [&](std::vector<Alert>& list, size_t start, Detection& d, ExactTable& caught,
+                         ExactTable& falseHosts, int& alerts, int& correct) {
+            for (size_t i = start; i < list.size(); i++) {
+                alerts++;
+                if (list[i].isAttacker) { correct++; d.tp++; hashUpdate(caught, list[i].ip); }
+                else if (list[i].isKnownNormal) { d.fp++; hashUpdate(falseHosts, list[i].ip); }
+                // alerts on unverified (background) devices are not scored
+            }
+            d.fn += w.attackersActive - correct;
+        };
+        if (e.s.runExact) score(e.r.exactAlerts, exactStart, e.r.exact, e.caughtE, e.falseE, w.exactAlerts, w.exactCorrect);
+        if (e.s.runApprox) score(e.r.approxAlerts, approxStart, e.r.approx, e.caughtA, e.falseA, w.approxAlerts, w.approxCorrect);
+    }
+    e.r.windowList.push_back(w);
+
+    // One feature row per device seen in this window (exact values and sketch estimates)
+    if (e.s.featuresOut != nullptr && e.s.runExact) {
+        std::ostream& o = *e.s.featuresOut;
+        tableForEach(e.winFlows, [&](const std::string& ip, long flows) {
+            int truth = hashCount(e.winAttackers, ip) > 0 ? 1 : (hashCount(e.winNormal, ip) > 0 ? 0 : 2);
+            o << e.windowIndex << ',' << ip << ',' << truth << ','
+              << flows << ',' << hashCount(e.winNew, ip) << ',' << hashCount(e.winBytes, ip) << ','
+              << hashCount(e.winPortCount, ip);
+            if (e.s.runApprox)
+                o << ',' << cmsEstimate(e.cmsWinFlows, ip) << ',' << cmsEstimate(e.cmsWinNew, ip) << ','
+                  << cmsEstimate(e.cmsWinBytes, ip) << ',' << cmsEstimate(e.cmsWinPorts, ip);
+            else
+                o << ",0,0,0,0";
+            o << '\n';
+        });
+    }
+
+    if (e.s.runExact) {
+        size_t bytes = tableMemoryBytes(e.devices) + tableMemoryBytes(e.pairs) +
+                       tableMemoryBytes(e.winNew) + tableMemoryBytes(e.winFlows) +
+                       tableMemoryBytes(e.winBytes) + tableMemoryBytes(e.winPorts) +
+                       tableMemoryBytes(e.winPortCount);
+        if (bytes > e.r.exactPeakBytes) e.r.exactPeakBytes = bytes;
+        tableClear(e.winNew);
+        tableClear(e.winFlows);
+        tableClear(e.winBytes);
+        tableClear(e.winPorts);
+        tableClear(e.winPortCount);
+    }
+    if (e.s.runApprox) {
+        cmsClear(e.cmsWinNew);
+        cmsClear(e.cmsWinFlows);
+        cmsClear(e.cmsWinBytes);
+        cmsClear(e.cmsWinPorts);
+        bloomClear(e.bloomPorts);
+        e.candNew.size = 0;
+        e.candFlows.size = 0;
+        if (e.s.bloomMode == BLOOM_RESET) {
+            bloomClear(*e.bloomCur);
+        } else if (e.s.bloomMode == BLOOM_ROTATE) {
+            BloomFilter* old = e.bloomPrev;   // forget the oldest window
+            e.bloomPrev = e.bloomCur;
+            e.bloomCur = old;
+            bloomClear(*e.bloomCur);
+        }
+    }
+    tableClear(e.winAttackers);
+    tableClear(e.winNormal);
+    tableClear(e.alertedE);
+    tableClear(e.alertedA);
+    e.windowFlows = e.windowAttackFlows = 0;
+    e.windowIndex++;
+}
+
+void engineProcess(Engine& e, const Record& rec) {
+    if (!e.started) {
+        e.windowStart = std::floor(rec.timestamp);
+        e.started = true;
+    }
+    if (rec.timestamp >= e.windowStart + e.s.windowSeconds) {
+        closeWindow(e);
+        double gap = rec.timestamp - e.windowStart;
+        long skip = static_cast<long>(gap / e.s.windowSeconds);   // jump over empty time
+        e.windowStart += skip * e.s.windowSeconds;
+    }
+
+    e.r.records++;
+    e.windowFlows++;
+    if (e.s.evaluate && rec.label == 1) {
+        e.r.attackFlows++;
+        e.windowAttackFlows++;
+        hashUpdate(e.winAttackers, rec.src);
+        hashUpdate(e.allAttackers, rec.src);
+    } else if (e.s.evaluate && rec.label == 0) {
+        hashUpdate(e.winNormal, rec.src);
+    }
+
+    const std::string pairKey = rec.src + "|" + rec.dst;
+    const std::string portKey = rec.src + "#" + std::to_string(rec.dstPort);
+    bool newExact = false, newApprox = false;
+
+    if (e.s.runExact) {
+        hashUpdate(e.devices, rec.src);
+        newExact = !hashHasPair(e.pairs, pairKey);
+        if (newExact) hashAddPair(e.pairs, pairKey);
+        hashUpdate(e.winFlows, rec.src);
+        if (newExact) hashUpdate(e.winNew, rec.src);
+        hashUpdate(e.winBytes, rec.src, rec.bytes);
+        if (!hashHasPair(e.winPorts, portKey)) {       // first time this device uses this port in the window
+            hashAddPair(e.winPorts, portKey);
+            hashUpdate(e.winPortCount, rec.src);
+        }
+    }
+
+    if (e.s.runApprox) {
+        cmsUpdate(e.cmsDevices, rec.src);
+        topkUpdate(e.topDevices, rec.src, cmsEstimate(e.cmsDevices, rec.src));
+
+        bool seen = bloomContains(*e.bloomCur, pairKey) ||
+                    (e.bloomPrev != nullptr && bloomContains(*e.bloomPrev, pairKey));
+        newApprox = !seen;
+        if (!bloomContains(*e.bloomCur, pairKey)) bloomInsert(*e.bloomCur, pairKey);
+
+        cmsUpdate(e.cmsWinFlows, rec.src);
+        topkUpdate(e.candFlows, rec.src, cmsEstimate(e.cmsWinFlows, rec.src));
+        cmsUpdate(e.cmsWinBytes, rec.src, static_cast<unsigned int>(rec.bytes > 4000000000L ? 4000000000L : rec.bytes));
+        if (!bloomContains(e.bloomPorts, portKey)) {
+            bloomInsert(e.bloomPorts, portKey);
+            cmsUpdate(e.cmsWinPorts, rec.src);
+        }
+        if (newApprox) {
+            cmsUpdate(e.cmsWinNew, rec.src);
+            topkUpdate(e.candNew, rec.src, cmsEstimate(e.cmsWinNew, rec.src));
+        }
+    }
+
+    if (e.s.evaluate && e.s.runExact && e.s.runApprox && newExact) {
+        e.r.trulyNewConnections++;
+        if (!newApprox) e.r.bloomMissedNew++;
+    }
+}
+
+void engineEnd(Engine& e) {
+    if (e.started) closeWindow(e);
+    e.r.windows = e.windowIndex;
+    e.r.totalAttackers = static_cast<int>(e.allAttackers.size);
+    e.r.exact.hostsCaught = static_cast<int>(e.caughtE.size);
+    e.r.exact.falseHosts = static_cast<int>(e.falseE.size);
+    e.r.approx.hostsCaught = static_cast<int>(e.caughtA.size);
+    e.r.approx.falseHosts = static_cast<int>(e.falseA.size);
+
+    if (e.s.runExact) {
+        std::vector<DeviceCount> top(e.s.k);
+        int n = heapTopK(e.devices, e.s.k, top.data());
+        top.resize(n);
+        e.r.topExact = top;
+    }
+    if (e.s.runApprox) {
+        std::vector<DeviceCount> top(e.topDevices.size);
+        int n = topkSorted(e.topDevices, top.data());
+        top.resize(n);
+        e.r.topApprox = top;
+        e.r.approxBytes = cmsMemoryBytes(e.cmsDevices) + cmsMemoryBytes(e.cmsWinNew) +
+                          cmsMemoryBytes(e.cmsWinFlows) + cmsMemoryBytes(e.cmsWinBytes) +
+                          cmsMemoryBytes(e.cmsWinPorts) + bloomMemoryBytes(e.bloomPorts) +
+                          bloomMemoryBytes(e.bloomA) +
+                          bloomMemoryBytes(e.bloomB) + topkMemoryBytes(e.topDevices) +
+                          topkMemoryBytes(e.candNew) + topkMemoryBytes(e.candFlows);
+    }
+    if (e.s.evaluate && e.s.runExact && e.s.runApprox) {
+        double sum = 0;
+        long n = 0;
+        tableForEach(e.devices, [&](const std::string& ip, long truth) {
+            long est = cmsEstimate(e.cmsDevices, ip);
+            sum += double(est - truth) / truth;
+            if (est - truth > e.r.cmsMaxOvercount) e.r.cmsMaxOvercount = est - truth;
+            if (est < truth) e.r.cmsUndercounts++;
+            n++;
+        });
+        e.r.cmsAverageRelativeError = n ? sum / n : 0;
+        for (const DeviceCount& a : e.r.topApprox)
+            for (const DeviceCount& x : e.r.topExact)
+                if (a.ip == x.ip) { e.r.topkMatches++; break; }
+    }
+}
+
+void engineFree(Engine& e) {
+    ExactTable* tables[] = {&e.devices, &e.pairs, &e.winNew, &e.winFlows, &e.winBytes, &e.winPorts,
+                            &e.winPortCount, &e.winAttackers, &e.winNormal, &e.allAttackers, &e.alertedE,
+                            &e.alertedA, &e.caughtE, &e.caughtA, &e.falseE, &e.falseA};
+    for (ExactTable* t : tables) tableFree(*t);
+    cmsFree(e.cmsDevices); cmsFree(e.cmsWinNew); cmsFree(e.cmsWinFlows); cmsFree(e.cmsWinBytes); cmsFree(e.cmsWinPorts);
+    bloomFree(e.bloomPorts);
+    topkFree(e.topDevices); topkFree(e.candNew); topkFree(e.candFlows);
+    bloomFree(e.bloomA); bloomFree(e.bloomB);
+}
+
+bool runFile(const std::string& path, const EngineSettings& s, EngineResults& out,
+             long& badLines, std::string& error) {
+    std::ifstream in(path);
+    if (!in) { error = "File not found: " + path; return false; }
+    Engine e;
+    if (!engineBegin(e, s)) { error = "Invalid settings"; return false; }
+    auto t0 = std::chrono::steady_clock::now();
+    std::string line;
+    badLines = 0;
+    bool first = true;
+    Record rec;
+    while (std::getline(in, line)) {
+        if (first) { first = false; if (line.rfind("timestamp", 0) == 0) continue; }
+        if (line.empty() || !parseLine(line, rec)) { badLines++; continue; }
+        engineProcess(e, rec);
+    }
+    engineEnd(e);
+    e.r.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    out = e.r;
+    engineFree(e);
+    if (out.records == 0) { error = "No records"; return false; }
+    return true;
+}
+
+bool loadRecords(const std::string& path, std::vector<Record>& recs, long& badLines) {
+    std::ifstream in(path);
+    if (!in) return false;
+    std::string line;
+    badLines = 0;
+    bool first = true;
+    Record rec;
+    while (std::getline(in, line)) {
+        if (first) { first = false; if (line.rfind("timestamp", 0) == 0) continue; }
+        if (line.empty() || !parseLine(line, rec)) { badLines++; continue; }
+        recs.push_back(rec);
+    }
+    return true;
+}
+
+void runRecords(const std::vector<Record>& recs, const EngineSettings& s, EngineResults& out) {
+    Engine e;
+    engineBegin(e, s);
+    auto t0 = std::chrono::steady_clock::now();
+    for (const Record& rec : recs) engineProcess(e, rec);
+    engineEnd(e);
+    e.r.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    out = e.r;
+    engineFree(e);
+}
