@@ -22,28 +22,43 @@ On real traffic, how small can fixed-memory sketches be before a detector built 
 Features per device per 10-second window: flows, new connections, bytes, distinct destination ports, and three ratios.
 
 ## Main results
-All results are from real traffic: CTU-13 (labeled botnet captures) and CAIDA 2026 (100G backbone). The decision tree is always tested on a capture it was not trained on.
+All results are from real traffic: CTU-13 (13 labeled botnet captures from a real campus network) and CAIDA 2026 (100G backbone).
 
-**Detection against sketch memory** (trained on scenario 10, tested on scenario 11; exact counting needed 5.8 MB):
+### Across all 13 CTU-13 scenarios (leave-one-scenario-out)
+Each scenario is tested on a decision tree trained only on the other 12. Three hash seeds per setting; seeds are averaged within each scenario, and intervals are 95% over the 13 scenarios. Infected hosts are counted inside the campus network (`--truth-net 147.32.0.0/16`). Exact counting: mean F1 **0.694 ± 0.131**.
 
-| Sketch memory | 16 KB | 64 KB | 256 KB | 1 MB | 4 MB | Exact |
-|---|---|---|---|---|---|---|
-| F1 | 0.632 | **0.825** | 0.825 | 0.839 | 0.839 | 0.800 |
-| Infected hosts caught | 2/3 | 3/3 | 3/3 | 3/3 | 3/3 | 3/3 |
-
-**A botnet the tree never saw** (trained on scenario 10, tested on scenario 9; exact F1 0.704):
+**F1 minus exact F1** (mean ± 95% CI over scenarios):
 
 | Bloom filter reset | 16 KB | 64 KB | 256 KB | 1 MB | 4 MB |
 |---|---|---|---|---|---|
-| Never | 0.351 | 0.613 | 0.641 | 0.693 | **0.703** |
-| Rotate (two filters) | 0.072 | 0.093 | 0.072 | 0.107 | 0.107 |
-| Reset every window | 0.233 | 0.092 | 0.057 | 0.074 | 0.073 |
+| Never | −0.202 ± 0.095 | −0.089 ± 0.051 | +0.014 ± 0.085 | **−0.001 ± 0.008** | **−0.000 ± 0.004** |
+| Reset every window | **−0.147 ± 0.064** | −0.040 ± 0.060 | −0.027 ± 0.070 | −0.016 ± 0.064 | −0.014 ± 0.063 |
+| Rotate (two filters) | −0.235 ± 0.074 | −0.083 ± 0.068 | −0.052 ± 0.056 | −0.004 ± 0.104 | −0.007 ± 0.110 |
 
-- **From 64 KB, sketch features detect as well as exact counting**, with about 90 times less memory than the 5.8 MB exact tables.
-- **How the Bloom filter forgets matters as much as its size:** on a new botnet, only a filter that never resets reaches exact-level detection.
+Scenarios within 0.02 F1 of exact at 1 MB: never 11/13, reset 9/13, rotate 7/13.
+
+- **1 MB of sketches reproduces exact detection on all 13 captures** when the Bloom filter never resets: at most 0.05 F1 from exact on every scenario (13/13 within 0.02 at 4 MB).
+- **To replace exact counting, a sketch must forget the same way.** Rotating or resetting filters match exact only on average; on single botnets they still differ by up to 0.46 F1 at 4 MB, because forgetting changes what "new connection" means. More memory does not remove that difference.
+- **With very little memory, reset every window:** at 16 KB, resetting beats rotating on 12 of 13 scenarios (Wilcoxon signed-rank p = 0.002) and beats never resetting on 12 of 13 (p = 0.017).
+- **Small memory costs detection:** at 16 KB every mode loses 0.15–0.24 F1 against exact (p ≤ 0.003).
+- **Some botnets are hard for every method:** Sogou (scenario 7, exact F1 0.24) and Virut (scenario 13, 0.38).
+
+Figures: `results/figures/fig_loso_difference.png`, `fig_loso_heatmap.png`, `fig_loso_exact_by_scenario.png`; statistics in `results/loso_summary.csv`. Reproduce with `monitor loso` (see Run) and `python scripts/analyze_loso.py results/loso_full.csv`.
+
+### System measurements
 - **At backbone scale the sketches are faster:** on 10 million CAIDA 2026 packets, exact counting takes about 1,107 ns per record and the sketches about 652 ns, because the exact tables outgrow the CPU cache.
 - **Backbone traffic needs megabytes:** on CAIDA 10M, the Bloom filter wrongly calls 78% of new connections "seen" at 256 KB and 27% at 1 MB.
-- **A learned detector beats fixed thresholds:** the best of 25 threshold settings reached F1 0.19 on scenario 11; the decision tree reaches 0.80 and above.
+- **A learned detector beats fixed thresholds:** the best of 25 threshold settings reached F1 0.19 on scenario 11; the decision tree reaches 0.80.
+
+### Case study: one train/test pair
+Trained on scenario 10, tested on scenario 11 (the same Rbot family); exact counting needed 5.8 MB:
+
+| Sketch memory | 16 KB | 64 KB | 256 KB | 1 MB | 4 MB | Exact |
+|---|---|---|---|---|---|---|
+| F1 | 0.632 | 0.825 | 0.825 | 0.839 | 0.839 | 0.800 |
+| Infected hosts caught | 2/3 | 3/3 | 3/3 | 3/3 | 3/3 | 3/3 |
+
+For this one pair 64 KB was enough; across all 13 scenarios about 1 MB is needed.
 
 ## Build
 Requirements: a C++17 compiler (GCC 9+ or Clang 10+). There is no third-party code, including the web server.
@@ -72,9 +87,11 @@ In the console: pick a scenario preset (for example *Rbot DDoS · scenario 11*),
 | `monitor stream FILE --speed 20 --window 10` | Live console monitor: prints alerts window by window |
 | `monitor bench FILE...` | Speed, memory, Count-Min and Bloom filter error from 16 KB to 1 MB, 5 timed runs |
 | `monitor mlsweep TEST TRAIN --window 10` | Detection F1 against sketch memory, 16 KB to 4 MB |
+| `monitor loso S1.csv ... S13.csv --truth-net 147.32.0.0/16 --seeds 3 --resume` | Leave-one-scenario-out: train on the other scenarios, test on each; every memory size and Bloom mode, mean F1 with 95% confidence intervals; `--resume` continues a stopped run |
 | `monitor features FILE` · `monitor train F.csv --side approx` · `monitor test F2.csv --model T.txt` | Build features, train a tree (prints its rules), test it |
 
 Common options: `--mem KB`, `--window SEC`, `--bloom never|reset|rotate`, `--k N`, `--scan N`, `--flood N`.
+Experiment controls: `--seed N` (hash seed; 0 reproduces the original runs), `--offset S` (shift window boundaries), `--truth-net NET` (count infected hosts only inside the labeled network).
 Analyst options: `--local-net 147.32.0.0/16`, `--min-flows 3`, `--allow IP,IP` (or `@file`), `--reorder N`.
 
 ### Live traffic sources
@@ -90,16 +107,16 @@ Live formats carry no attack labels; their alerts are unverified. Only capture t
 ## Data
 | Dataset | Used for | Records |
 |---|---|---|
-| CTU-13 scenario 11 (Rbot, DDoS, 3 infected hosts) | Detection test | 107,251 flows |
-| CTU-13 scenario 10 (Rbot, DDoS, 10 infected hosts) | Training | 1,309,791 flows |
-| CTU-13 scenario 9 (Neris, spam and scanning, 10 infected hosts) | Test on an unseen botnet | 2,087,508 flows |
+| CTU-13 scenarios 1–13 (7 botnet families: Neris, Rbot, Virut, Menti, Sogou, Murlo, NSIS.ay; 35 infected host-scenario pairs) | Leave-one-scenario-out detection | 13 captures |
+| CTU-13 scenario 11 (Rbot, DDoS, 3 infected hosts) | Case study, live demo | 107,251 flows |
+| CTU-13 scenario 10 (Rbot, DDoS, 10 infected hosts) | Case study training | 1,309,791 flows |
 | CAIDA 100G backbone, 2026-01-15 13:00 UTC | Speed, memory, sketch error | 1M, 5M, 10M packets |
 
 CTU-13 labels each flow as botnet, verified normal or background; background traffic is processed but not scored. How to download and convert each dataset is in [`data/README.md`](data/README.md). Only a 10-minute CTU-13 sample is committed. **CAIDA data is never committed** (CAIDA Acceptable Use Agreement).
 
 ## Tests
 ```bash
-./run_tests                 # 79 unit tests: every structure, the parsers and sources, the engine, the tree
+./run_tests                 # 89 unit tests: every structure, the parsers and sources, the engine, the tree
 ./run_server_tests          # 35 server tests: JSON, URLs, settings, every route without a socket, a full live session
 python tests/run_tests.py   # 22 end-to-end tests of the real program and menu; writes results/test_results.md
 ```
@@ -122,8 +139,9 @@ A small assert-style harness, no framework. Test inputs in `tests/test_data/` ar
 | Random forest, deployment | Planned | See [`docs/ROADMAP.md`](docs/ROADMAP.md) |
 
 ## Known limitations
-- **Labeled results come from one network** (CTU-13, 2011); CAIDA has no labels, so its alerts are unverified.
-- **Small test set:** scenario 11 has 178 verified windows; results do not yet have confidence intervals.
+- **Labeled results come from one network** (CTU-13, 2011, 13 captures); CAIDA has no labels, so its alerts are unverified. TII-SSRC-23 (2023 testbed) is next.
+- **Small test sets for some scenarios:** scenario 11 has 178 verified device-windows and scenario 7 has 189.
+- **Hash-seed and scenario intervals differ:** the 95% intervals above are over scenarios; three hash seeds per setting.
 - **Results depend on settings:** memory split, window length and Bloom reset mode.
 - **Alerts live in memory:** the alert log and allow-list are lost when the server restarts.
 - **No logins or HTTPS:** the server is meant for one analyst on one computer.
@@ -137,7 +155,7 @@ A small assert-style harness, no framework. Test inputs in `tests/test_data/` ar
 | `server/` | HTTP server, REST API, live sessions | Bliss |
 | `web/` | Main page and analyst console (display only, no algorithms) | Bliss |
 | `tests/` | Unit, server and end-to-end tests, test cases | Team |
-| `scripts/` | Python data converters and figures (before and after the C++ program only) | Bliss |
+| `scripts/` | Python: data download and converters, dataset summary, leave-one-out analysis and figures | Bliss |
 | `models/` | Trained decision trees (CTU-13 scenario 10) | Team |
 | `results/` | Experiment results (real data) | Team |
 | `data/` | Dataset instructions and a CTU-13 sample (large data is not committed) | Bliss |

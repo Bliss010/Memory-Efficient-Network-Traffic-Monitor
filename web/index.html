@@ -330,7 +330,8 @@ footer .copy{font-size:14px;margin-top:22px;padding-top:18px;border-top:1px soli
         <div><b>0.800</b><span>detection F1, exact</span></div>
         <div><b>0.825</b><span>detection F1, sketches</span></div>
       </div>
-      <p class="src">Decision tree trained on scenario 10 and tested on scenario 11, 10-second windows. All three infected hosts caught by both.</p>
+      <p class="src">Case study: decision tree trained on scenario 10 and tested on scenario 11, 10-second windows; all three infected hosts caught by both.</p>
+      <p class="src" style="color:var(--sketch);font-weight:500">Across all 13 CTU-13 scenarios, 1 MB of sketches reproduces exact detection.</p>
     </div>
   </div>
 </header>
@@ -458,18 +459,25 @@ footer .copy{font-size:14px;margin-top:22px;padding-top:18px;border-top:1px soli
   <div class="wrap">
     <div class="head">
       <h2>Results</h2>
-      <p class="lead">All numbers come from our own runs on CTU-13 (real botnet traffic with labels) and CAIDA 2026 (real Internet backbone traffic). The decision tree is always tested on a capture it was not trained on.</p>
+      <p class="lead">All 13 real CTU-13 botnet captures, tested leave-one-scenario-out: each scenario is tested on a decision tree trained only on the other 12. Three hash seeds per setting; intervals are 95% over scenarios.</p>
     </div>
-    <div class="finding"><b>From 64 KB, sketches detect as well as exact counting.</b><p class="note">On scenario 11, sketch features reach F1 0.825 against 0.800 for exact counting, which needed 5.8 MB. At 16 KB one real infected host is missed.</p></div>
-    <div class="finding warn"><b>How the Bloom filter forgets matters as much as its size.</b><p class="note">On a botnet the tree never saw (scenario 9), a filter that never resets reaches exact-level F1 (0.703 against 0.704) at 4 MB. Filters that forget old connections stay near 0.1 at any size.</p></div>
+    <div class="finding"><b>1 MB of sketches reproduces exact detection on all 13 botnet captures.</b><p class="note">With a Bloom filter that never resets, F1 differs from exact counting by &minus;0.001 &plusmn; 0.008 on average, and by at most 0.05 on every scenario.</p></div>
+    <div class="finding warn"><b>To replace exact counting, a sketch must forget the same way.</b><p class="note">Bloom filters that rotate or reset match exact only on average: on single botnets they still differ by up to 0.46 F1 at 4&nbsp;MB, because forgetting changes what &ldquo;new connection&rdquo; means.</p></div>
+    <div class="finding"><b>With very little memory, reset the Bloom filter every window.</b><p class="note">At 16 KB, resetting beats rotating on 12 of 13 scenarios (Wilcoxon p = 0.002): a small filter that never forgets fills up.</p></div>
     <div class="finding"><b>At Internet scale the sketches are also faster.</b><p class="note">On 10 million CAIDA 2026 packets exact counting takes about 1,100 ns per record and the sketches about 650 ns.</p></div>
     <div class="cols2" style="margin-top:30px">
-      <div class="panel"><h3>Detection vs. memory, same botnet family</h3><p class="take">Trained on scenario 10, tested on scenario 11.</p><div class="chartbox"><canvas id="c1"></canvas></div></div>
-      <div class="panel"><h3>Detection on a different botnet</h3><p class="take">Trained on scenario 10, tested on scenario 9, for three Bloom filter reset strategies.</p><div class="chartbox"><canvas id="c2"></canvas></div></div>
+      <div class="panel"><h3>Detection vs. exact counting, 13 scenarios</h3><p class="take">F1 minus exact F1, mean and 95% interval over scenarios. Zero means the sketches detect exactly as well as exact counting.</p><div class="chartbox tall"><canvas id="c7"></canvas></div></div>
+      <div class="panel"><h3>Scenarios that match exact at 1 MB</h3><p class="take">How many of the 13 botnet captures are within 0.02 F1 of exact counting, per Bloom reset mode.</p><div class="chartbox tall"><canvas id="c8"></canvas></div></div>
+    </div>
+    <h3 style="margin:34px 0 4px">Case studies and system measurements</h3>
+    <p class="note" style="margin:0 0 4px">Single train/test pairs from the earlier experiments, and speed and error on CAIDA 2026.</p>
+<div class="cols2" style="margin-top:30px">
+      <div class="panel"><h3>Case study: same botnet family</h3><p class="take">Trained on scenario 10, tested on scenario 11.</p><div class="chartbox"><canvas id="c1"></canvas></div></div>
+      <div class="panel"><h3>Case study: a different botnet</h3><p class="take">Trained on scenario 10, tested on scenario 9, for three Bloom filter reset strategies.</p><div class="chartbox"><canvas id="c2"></canvas></div></div>
       <div class="panel"><h3>Bloom filter mistakes vs. memory</h3><p class="take">Share of new connections wrongly called &ldquo;seen&rdquo;. Backbone traffic needs far more memory than a campus capture.</p><div class="chartbox"><canvas id="c3"></canvas></div></div>
       <div class="panel"><h3>Count-Min error vs. memory</h3><p class="take">Average relative error of per-device counts (log scale); it falls steadily as memory grows.</p><div class="chartbox"><canvas id="c4"></canvas></div></div>
       <div class="panel"><h3>Time per record</h3><p class="take">Mean of 5 runs. Exact counting slows as its tables outgrow the CPU cache.</p><div class="chartbox"><canvas id="c5"></canvas></div></div>
-      <div class="panel"><h3>More varied training data</h3><p class="take">Trained on scenarios 9 and 10, tested on 11: the sketches need about 256 KB.</p><div class="chartbox"><canvas id="c6"></canvas></div></div>
+      <div class="panel"><h3>Case study: more varied training data</h3><p class="take">Trained on scenarios 9 and 10, tested on 11: the sketches need about 256 KB.</p><div class="chartbox"><canvas id="c6"></canvas></div></div>
     </div>
   </div>
 </section>
@@ -520,15 +528,16 @@ footer .copy{font-size:14px;margin-top:22px;padding-top:18px;border-top:1px soli
   <div class="wrap">
     <div class="head">
       <h2>Data</h2>
-      <p class="lead">Real traffic only. CTU-13 provides labeled botnet attacks; CAIDA 2026 provides recent backbone traffic at scale.</p>
+      <p class="lead">Real traffic only. CTU-13 provides labeled botnet attacks on a real network; CAIDA 2026 provides recent backbone traffic at scale. Infected hosts are counted inside the campus network (147.32.0.0/16) only.</p>
     </div>
     <div class="panel scroll">
       <table>
         <thead><tr><th>Dataset</th><th>What it is</th><th class="n">Records</th><th>Used for</th></tr></thead>
         <tbody>
-          <tr><td>CTU-13 scenario 11</td><td>Real campus network, Rbot botnet (DDoS), 3 infected hosts</td><td class="n">107,251</td><td>Detection test</td></tr>
-          <tr><td>CTU-13 scenario 10</td><td>Real campus network, Rbot botnet (DDoS), 10 infected hosts</td><td class="n">1,309,791</td><td>Training</td></tr>
-          <tr><td>CTU-13 scenario 9</td><td>Real campus network, Neris botnet (spam and scanning), 10 infected hosts</td><td class="n">2,087,508</td><td>Cross-botnet test</td></tr>
+          <tr><td>CTU-13 scenarios 1&ndash;13</td><td>Real campus network (CTU Prague), 7 botnet families: Neris, Rbot, Virut, Menti, Sogou, Murlo, NSIS.ay; 35 infected host-scenario pairs</td><td class="n">13 captures</td><td>Leave-one-scenario-out detection</td></tr>
+          <tr><td>CTU-13 scenario 11</td><td>Rbot (DDoS), 3 infected hosts</td><td class="n">107,251</td><td>Case study, live demo</td></tr>
+          <tr><td>CTU-13 scenario 10</td><td>Rbot (DDoS), 10 infected hosts</td><td class="n">1,309,791</td><td>Case study training</td></tr>
+          <tr><td>CTU-13 scenario 9</td><td>Neris (spam and scanning), 10 infected hosts</td><td class="n">2,087,508</td><td>Case study, unseen botnet</td></tr>
           <tr><td>CAIDA 2026</td><td>Anonymized 100G backbone packet headers, 2026-01-15 13:00 UTC (MPLS)</td><td class="n">1M, 5M, 10M</td><td>Speed, memory, sketch error</td></tr>
         </tbody>
       </table>
@@ -748,6 +757,9 @@ document.querySelectorAll("section .panel, section .point, section .finding, .pe
 const MEM = ["16 KB","64 KB","256 KB","1 MB","4 MB"];
 const MEMV = [[16,"KB"],[64,"KB"],[256,"KB"],[1,"MB"],[4,"MB"]];
 const EXP = {
+  loso:{name:"All 13 scenarios", note:"Leave-one-scenario-out over 13 real CTU-13 botnet captures, 3 hash seeds; mean F1 over scenarios. Hosts are infected host-scenario pairs over the 3 seeds.", exact:0.694,
+       modes:{never:[0.491, 0.605, 0.708, 0.693, 0.694], rotate:[0.459, 0.61, 0.642, 0.69, 0.686], reset:[0.547, 0.654, 0.667, 0.678, 0.68]},
+       hosts:{never:["105/105","104/105","105/105","105/105","105/105"], rotate:["104/105","104/105","105/105","105/105","105/105"], reset:["104/105","104/105","105/105","105/105","105/105"]}},
   s11:{name:"Train 10, test 11", note:"Same botnet family (Rbot DDoS). Exact counting needed 5.8 MB.", exact:0.800,
        modes:{rotate:[0.632,0.825,0.825,0.839,0.839], never:[0.647,0.747,0.767,0.800,0.800]},
        hosts:{rotate:["2/3","3/3","3/3","3/3","3/3"], never:["3/3","3/3","3/3","3/3","3/3"]}},
@@ -795,8 +807,42 @@ if (hasChart) new Chart(document.getElementById("c5"), {type:"bar",
               {label:"Sketches (256 KB)",data:[690.6,634.4,672.2,705.4,678.1,652.4],backgroundColor:C.sketch,borderRadius:4}]},
   options:{responsive:true,maintainAspectRatio:false,scales:{y:{title:{display:true,text:"ns per record"}}},plugins:{legend:{position:"bottom"}}}});
 
+// ---------- 13-scenario results (from results/loso_summary.csv) ----------
+const LOSO = {diff: {"reset": [-0.147, -0.04, -0.027, -0.016, -0.014], "rotate": [-0.235, -0.083, -0.052, -0.004, -0.007], "never": [-0.202, -0.089, 0.014, -0.001, -0.0]}, ci: {"reset": [0.064, 0.06, 0.07, 0.064, 0.063], "rotate": [0.074, 0.068, 0.056, 0.104, 0.11], "never": [0.095, 0.051, 0.085, 0.008, 0.004]}, within1MB: {"reset": 9, "rotate": 7, "never": 11}};
+const errorBars = {id: "errorBars", afterDatasetsDraw(chart) {
+  const ctx = chart.ctx, y = chart.scales.y;
+  chart.data.datasets.forEach((ds, i) => {
+    if (!ds.ci) return;
+    chart.getDatasetMeta(i).data.forEach((pt, k) => {
+      const hi = y.getPixelForValue(ds.data[k] + ds.ci[k]), lo = y.getPixelForValue(ds.data[k] - ds.ci[k]);
+      ctx.save(); ctx.strokeStyle = ds.borderColor; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(pt.x, hi); ctx.lineTo(pt.x, lo);
+      ctx.moveTo(pt.x - 4, hi); ctx.lineTo(pt.x + 4, hi); ctx.moveTo(pt.x - 4, lo); ctx.lineTo(pt.x + 4, lo); ctx.stroke(); ctx.restore();
+    });
+  });
+}};
+if (hasChart) {
+  new Chart(document.getElementById("c7"), {type: "line",
+    data: {labels: MEM, datasets: [
+      ...["reset", "rotate", "never"].map(b => ({label: MODE[b], data: LOSO.diff[b], ci: LOSO.ci[b], borderColor: MCOL[b], backgroundColor: MCOL[b],
+        pointRadius: 4, borderWidth: 2.5, tension: .15})),
+      {label: "Exact counting", data: MEM.map(() => 0), borderColor: C.exact, borderDash: [6, 5], pointRadius: 0, borderWidth: 2}]},
+    options: {responsive: true, maintainAspectRatio: false,
+      scales: {y: {min: -0.35, max: 0.15, title: {display: true, text: "F1 minus exact F1"}}, x: {title: {display: true, text: "Sketch memory"}}},
+      plugins: {legend: {position: "bottom", labels: {usePointStyle: true, boxWidth: 8}},
+        tooltip: {callbacks: {label: c => c.dataset.ci ? `${c.dataset.label}: ${c.parsed.y >= 0 ? "+" : ""}${c.parsed.y.toFixed(3)} ± ${c.dataset.ci[c.dataIndex].toFixed(3)}` : c.dataset.label}}}},
+    plugins: [errorBars]});
+  new Chart(document.getElementById("c8"), {type: "bar",
+    data: {labels: ["Never reset", "Reset every window", "Rotate (two filters)"],
+      datasets: [{label: "Scenarios within 0.02 F1 of exact", data: [LOSO.within1MB.never, LOSO.within1MB.reset, LOSO.within1MB.rotate],
+        backgroundColor: [MCOL.never, MCOL.reset, MCOL.rotate], borderRadius: 4, maxBarThickness: 64}]},
+    options: {responsive: true, maintainAspectRatio: false,
+      scales: {y: {min: 0, max: 13, ticks: {stepSize: 1}, title: {display: true, text: "Scenarios (of 13)"}}},
+      plugins: {legend: {display: false}}}});
+}
+
 // ---------- explorer ----------
-let exp = "s11", mode = "rotate", memIdx = 1;
+let exp = "loso", mode = "never", memIdx = 3;
 const memChart = hasChart ? new Chart(document.getElementById("memChart"), {type:"line", data:{labels:MEM, datasets:[]},
   options:{responsive:true,maintainAspectRatio:false,animation:{duration:250},scales:{y:{min:0,max:1,title:{display:true,text:"Detection F1"}},x:{title:{display:true,text:"Sketch memory"}}},
     plugins:{legend:{position:"bottom",labels:{usePointStyle:true,boxWidth:8}},tooltip:{callbacks:{label:c=>`${c.dataset.label}: ${fmt(c.parsed.y)}`}}}}}) : null;
