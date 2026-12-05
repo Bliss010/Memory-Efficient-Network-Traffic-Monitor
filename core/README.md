@@ -12,6 +12,7 @@ All algorithms, data structures and traffic sources, in C++17 with no third-part
 | count_min_sketch | Count-Min Sketch (standard and conservative update) | Bliss |
 | approx_topk | Candidate list for approximate top-k | Bliss |
 | bloom_filter | Bloom filter with double hashing | Paulina |
+| stable_bloom | Stable Bloom filter (Deng and Rafiei 2006): 2-bit cells, P random decrements per insert | Team |
 | decision_tree | CART decision tree, weighted Gini, save/load, printable rules | Team |
 | engine | Streaming engine: windows, features, alerts, scoring, live hook | Team |
 | export | Summaries, CSV and dashboard JSON | Team |

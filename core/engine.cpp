@@ -8,7 +8,39 @@
 std::string bloomModeName(int mode) {
     if (mode == BLOOM_NEVER) return "never";
     if (mode == BLOOM_RESET) return "reset";
+    if (mode == BLOOM_SLIDING) return "sliding";
+    if (mode == BLOOM_STABLE) return "stable";
     return "rotate";
+}
+
+std::string exactForgetName(int mode) {
+    if (mode == EXACT_WINDOW) return "window";
+    if (mode == EXACT_ROTATE) return "rotate";
+    return "never";
+}
+
+// Memory of the structure that answers "is this connection new?" on the sketch side.
+size_t connectionFilterBytes(const Engine& e) {
+    if (e.s.bloomMode == BLOOM_STABLE) return sbMemoryBytes(e.stable);
+    if (e.s.bloomMode == BLOOM_SLIDING) {
+        size_t sum = 0;
+        for (const BloomFilter& f : e.slices) sum += bloomMemoryBytes(f);
+        return sum;
+    }
+    return bloomMemoryBytes(e.bloomA) + bloomMemoryBytes(e.bloomB);
+}
+
+double currentBloomFill(const Engine& e) {
+    if (!e.s.runApprox) return 0.0;
+    if (e.s.bloomMode == BLOOM_STABLE) return sbFillRatio(e.stable);
+    if (e.s.bloomMode == BLOOM_SLIDING) return e.slices.empty() ? 0.0 : bloomFillRatio(e.slices[e.sliceCur]);
+    return e.bloomCur ? bloomFillRatio(*e.bloomCur) : 0.0;
+}
+
+// Count-Min update, standard or conservative.
+static inline void cmsAdd(const Engine& e, CountMinSketch& cms, const std::string& key, unsigned int amount = 1) {
+    if (e.s.cmsConservative) cmsUpdateConservative(cms, key, amount);
+    else cmsUpdate(cms, key, amount);
 }
 
 static long kb(long bytes) { return bytes / 1024 > 0 ? bytes / 1024 : 1; }
@@ -23,7 +55,7 @@ bool engineBegin(Engine& e, const EngineSettings& s) {
     e.windowIndex = 0;
     e.windowFlows = e.windowAttackFlows = 0;
 
-    ExactTable* tables[] = {&e.devices, &e.pairs, &e.winNew, &e.winFlows, &e.winBytes, &e.winPorts,
+    ExactTable* tables[] = {&e.devices, &e.pairs, &e.pairsPrev, &e.winNew, &e.winFlows, &e.winBytes, &e.winPorts,
                             &e.winPortCount, &e.winAttackers, &e.winNormal, &e.allAttackers, &e.alertedE,
                             &e.alertedA, &e.caughtE, &e.caughtA, &e.falseE, &e.falseA};
     for (ExactTable* t : tables) tableInit(*t, 1024);
@@ -36,21 +68,30 @@ bool engineBegin(Engine& e, const EngineSettings& s) {
         // 10% each for the per-window flow, new-connection, and byte sketches,
         // 5% each for the per-window port Bloom filter and port-count sketch.
         long budget = s.memoryKB * 1024;
-        cmsInit(e.cmsDevices, kb(budget / 5), 4);
-        cmsInit(e.cmsWinFlows, kb(budget / 10), 4);
-        cmsInit(e.cmsWinNew, kb(budget / 10), 4);
-        cmsInit(e.cmsWinBytes, kb(budget / 10), 4);
-        cmsInit(e.cmsWinPorts, kb(budget / 20), 4);
-        bloomInit(e.bloomPorts, static_cast<size_t>(budget / 20), 4);
+        cmsInit(e.cmsDevices, kb(budget / 5), 4, s.seed);
+        cmsInit(e.cmsWinFlows, kb(budget / 10), 4, s.seed ? s.seed + 1 : 0);
+        cmsInit(e.cmsWinNew, kb(budget / 10), 4, s.seed ? s.seed + 2 : 0);
+        cmsInit(e.cmsWinBytes, kb(budget / 10), 4, s.seed ? s.seed + 3 : 0);
+        cmsInit(e.cmsWinPorts, kb(budget / 20), 4, s.seed ? s.seed + 4 : 0);
+        bloomInit(e.bloomPorts, static_cast<size_t>(budget / 20), 4, s.seed ? s.seed + 5 : 0);
         topkInit(e.topDevices, s.k);
         topkInit(e.candNew, s.candidates);
         topkInit(e.candFlows, s.candidates);
         size_t bloomBytes = static_cast<size_t>(budget * 2 / 5);
         if (s.bloomMode == BLOOM_ROTATE) {
-            bloomInit(e.bloomA, bloomBytes / 2, 4);
-            bloomInit(e.bloomB, bloomBytes / 2, 4);
+            bloomInit(e.bloomA, bloomBytes / 2, 4, s.seed ? s.seed + 6 : 0);
+            bloomInit(e.bloomB, bloomBytes / 2, 4, s.seed ? s.seed + 6 : 0);
+        } else if (s.bloomMode == BLOOM_SLIDING) {
+            if (s.bloomSlices < 2) return false;
+            e.slices.assign(static_cast<size_t>(s.bloomSlices), BloomFilter());
+            for (BloomFilter& f : e.slices) bloomInit(f, bloomBytes / s.bloomSlices, 4, s.seed ? s.seed + 6 : 0);
+            e.sliceCur = 0;
+            bloomInit(e.bloomA, 64, 4);                  // unused placeholder
+        } else if (s.bloomMode == BLOOM_STABLE) {
+            if (!sbInit(e.stable, bloomBytes, 4, s.seed ? s.seed + 6 : 0)) return false;
+            bloomInit(e.bloomA, 64, 4);                  // unused placeholder
         } else {
-            bloomInit(e.bloomA, bloomBytes, 4);
+            bloomInit(e.bloomA, bloomBytes, 4, s.seed ? s.seed + 6 : 0);
         }
         e.bloomCur = &e.bloomA;
         e.bloomPrev = (s.bloomMode == BLOOM_ROTATE) ? &e.bloomB : nullptr;
@@ -175,7 +216,7 @@ static void closeWindow(Engine& e) {
                 if (predict(*e.s.treeApprox, smp)) addAlert(e, e.r.approxAlerts, e.alertedA, ip, "tree", f);
             }
         });
-        if (e.s.runApprox) w.bloomFill = bloomFillRatio(*e.bloomCur);
+        if (e.s.runApprox) w.bloomFill = currentBloomFill(e);
     } else {                                   // fixed thresholds
         if (e.s.runExact) {
             tableForEach(e.winNew, [&](const std::string& ip, long n) {
@@ -211,7 +252,7 @@ static void closeWindow(Engine& e) {
         if (e.s.runExact) score(e.r.exactAlerts, exactStart, e.r.exact, e.caughtE, e.falseE, w.exactAlerts, w.exactCorrect);
         if (e.s.runApprox) score(e.r.approxAlerts, approxStart, e.r.approx, e.caughtA, e.falseA, w.approxAlerts, w.approxCorrect);
     }
-    if (e.s.runApprox) w.bloomFill = bloomFillRatio(*e.bloomCur);   // how full the current filter is
+    if (e.s.runApprox) w.bloomFill = currentBloomFill(e);   // how full the current filter is
     e.r.windowList.push_back(w);
 
     // One feature row per device seen in this window (exact values and sketch estimates)
@@ -219,6 +260,7 @@ static void closeWindow(Engine& e) {
         std::ostream& o = *e.s.featuresOut;
         tableForEach(e.winFlows, [&](const std::string& ip, long flows) {
             int truth = hashCount(e.winAttackers, ip) > 0 ? 1 : (hashCount(e.winNormal, ip) > 0 ? 0 : 2);
+            if (truth == 2 && e.s.featuresLabeledOnly) return;
             o << e.windowIndex << ',' << ip << ',' << truth << ','
               << flows << ',' << hashCount(e.winNew, ip) << ',' << hashCount(e.winBytes, ip) << ','
               << hashCount(e.winPortCount, ip);
@@ -235,11 +277,18 @@ static void closeWindow(Engine& e) {
 
     if (e.s.runExact) {
         size_t bytes = tableMemoryBytes(e.devices) + tableMemoryBytes(e.pairs) +
+                       (e.s.exactForget == EXACT_ROTATE ? tableMemoryBytes(e.pairsPrev) : 0) +
                        tableMemoryBytes(e.winNew) + tableMemoryBytes(e.winFlows) +
                        tableMemoryBytes(e.winBytes) + tableMemoryBytes(e.winPorts) +
                        tableMemoryBytes(e.winPortCount);
         if (bytes > e.r.exactPeakBytes) e.r.exactPeakBytes = bytes;
         tableClear(e.winNew);
+        if (e.s.exactForget == EXACT_WINDOW) {
+            tableClear(e.pairs);                         // exact side forgets every window
+        } else if (e.s.exactForget == EXACT_ROTATE) {
+            std::swap(e.pairs, e.pairsPrev);             // keep the last window, forget the one before
+            tableClear(e.pairs);
+        }
         tableClear(e.winFlows);
         tableClear(e.winBytes);
         tableClear(e.winPorts);
@@ -255,6 +304,9 @@ static void closeWindow(Engine& e) {
         e.candFlows.size = 0;
         if (e.s.bloomMode == BLOOM_RESET) {
             bloomClear(*e.bloomCur);
+        } else if (e.s.bloomMode == BLOOM_SLIDING) {
+            e.sliceCur = (e.sliceCur + 1) % e.slices.size();   // the oldest slice becomes the new current one
+            bloomClear(e.slices[e.sliceCur]);
         } else if (e.s.bloomMode == BLOOM_ROTATE) {
             BloomFilter* old = e.bloomPrev;   // forget the oldest window
             e.bloomPrev = e.bloomCur;
@@ -277,7 +329,7 @@ static void closeWindow(Engine& e) {
 
 void engineProcess(Engine& e, const Record& rec) {
     if (!e.started) {
-        e.windowStart = std::floor(rec.timestamp);
+        e.windowStart = std::floor(rec.timestamp) - e.s.windowOffset;   // offset shifts every window boundary
         e.latestTime = rec.timestamp;
         e.started = true;
     }
@@ -294,12 +346,15 @@ void engineProcess(Engine& e, const Record& rec) {
 
     e.r.records++;
     e.windowFlows++;
-    if (e.s.evaluate && rec.label == 1) {
+    int label = rec.label;
+    if (label != 2 && !e.s.truthNets.empty() && !inNetworks(rec.src, e.s.truthNets))
+        label = 2;                          // ground truth only inside the labeled network
+    if (e.s.evaluate && label == 1) {
         e.r.attackFlows++;
         e.windowAttackFlows++;
         hashUpdate(e.winAttackers, rec.src);
         hashUpdate(e.allAttackers, rec.src);
-    } else if (e.s.evaluate && rec.label == 0) {
+    } else if (e.s.evaluate && label == 0) {
         hashUpdate(e.winNormal, rec.src);
     }
 
@@ -309,8 +364,9 @@ void engineProcess(Engine& e, const Record& rec) {
 
     if (e.s.runExact) {
         hashUpdate(e.devices, rec.src);
-        newExact = !hashHasPair(e.pairs, pairKey);
-        if (newExact) hashAddPair(e.pairs, pairKey);
+        const bool inCurrent = hashHasPair(e.pairs, pairKey);
+        newExact = !inCurrent && !(e.s.exactForget == EXACT_ROTATE && hashHasPair(e.pairsPrev, pairKey));
+        if (!inCurrent) hashAddPair(e.pairs, pairKey);     // also refreshes a connection seen only last window
         hashUpdate(e.winFlows, rec.src);
         if (newExact) hashUpdate(e.winNew, rec.src);
         hashUpdate(e.winBytes, rec.src, rec.bytes);
@@ -321,24 +377,34 @@ void engineProcess(Engine& e, const Record& rec) {
     }
 
     if (e.s.runApprox) {
-        cmsUpdate(e.cmsDevices, rec.src);
+        cmsAdd(e, e.cmsDevices, rec.src);
         topkUpdate(e.topDevices, rec.src, cmsEstimate(e.cmsDevices, rec.src));
 
-        bool seen = bloomContains(*e.bloomCur, pairKey) ||
-                    (e.bloomPrev != nullptr && bloomContains(*e.bloomPrev, pairKey));
-        newApprox = !seen;
-        if (!bloomContains(*e.bloomCur, pairKey)) bloomInsert(*e.bloomCur, pairKey);
+        if (e.s.bloomMode == BLOOM_SLIDING) {
+            bool seen = false;
+            for (const BloomFilter& f : e.slices) if (bloomContains(f, pairKey)) { seen = true; break; }
+            newApprox = !seen;
+            if (!bloomContains(e.slices[e.sliceCur], pairKey)) bloomInsert(e.slices[e.sliceCur], pairKey);
+        } else if (e.s.bloomMode == BLOOM_STABLE) {
+            newApprox = !sbContains(e.stable, pairKey);
+            sbInsert(e.stable, pairKey);                 // every arrival is inserted (refreshes the key)
+        } else {
+            bool seen = bloomContains(*e.bloomCur, pairKey) ||
+                        (e.bloomPrev != nullptr && bloomContains(*e.bloomPrev, pairKey));
+            newApprox = !seen;
+            if (!bloomContains(*e.bloomCur, pairKey)) bloomInsert(*e.bloomCur, pairKey);
+        }
 
-        cmsUpdate(e.cmsWinFlows, rec.src);
+        cmsAdd(e, e.cmsWinFlows, rec.src);
         topkUpdate(e.candFlows, rec.src, cmsEstimate(e.cmsWinFlows, rec.src));
         unsigned long long b = static_cast<unsigned long long>(rec.bytes);
-        cmsUpdate(e.cmsWinBytes, rec.src, b > 4000000000ULL ? 4000000000u : static_cast<unsigned int>(b));
+        cmsAdd(e, e.cmsWinBytes, rec.src, b > 4000000000ULL ? 4000000000u : static_cast<unsigned int>(b));
         if (!bloomContains(e.bloomPorts, portKey)) {
             bloomInsert(e.bloomPorts, portKey);
-            cmsUpdate(e.cmsWinPorts, rec.src);
+            cmsAdd(e, e.cmsWinPorts, rec.src);
         }
         if (newApprox) {
-            cmsUpdate(e.cmsWinNew, rec.src);
+            cmsAdd(e, e.cmsWinNew, rec.src);
             topkUpdate(e.candNew, rec.src, cmsEstimate(e.cmsWinNew, rec.src));
         }
     }
@@ -372,8 +438,7 @@ void engineEnd(Engine& e) {
         e.r.approxBytes = cmsMemoryBytes(e.cmsDevices) + cmsMemoryBytes(e.cmsWinNew) +
                           cmsMemoryBytes(e.cmsWinFlows) + cmsMemoryBytes(e.cmsWinBytes) +
                           cmsMemoryBytes(e.cmsWinPorts) + bloomMemoryBytes(e.bloomPorts) +
-                          bloomMemoryBytes(e.bloomA) +
-                          bloomMemoryBytes(e.bloomB) + topkMemoryBytes(e.topDevices) +
+                          connectionFilterBytes(e) + topkMemoryBytes(e.topDevices) +
                           topkMemoryBytes(e.candNew) + topkMemoryBytes(e.candFlows);
     }
     if (e.s.evaluate && e.s.runExact && e.s.runApprox) {
@@ -397,7 +462,7 @@ void engineEnd(Engine& e) {
 }
 
 void engineFree(Engine& e) {
-    ExactTable* tables[] = {&e.devices, &e.pairs, &e.winNew, &e.winFlows, &e.winBytes, &e.winPorts,
+    ExactTable* tables[] = {&e.devices, &e.pairs, &e.pairsPrev, &e.winNew, &e.winFlows, &e.winBytes, &e.winPorts,
                             &e.winPortCount, &e.winAttackers, &e.winNormal, &e.allAttackers, &e.alertedE,
                             &e.alertedA, &e.caughtE, &e.caughtA, &e.falseE, &e.falseA};
     for (ExactTable* t : tables) tableFree(*t);
@@ -406,6 +471,8 @@ void engineFree(Engine& e) {
     bloomFree(e.bloomPorts);
     topkFree(e.topDevices); topkFree(e.candNew); topkFree(e.candFlows);
     bloomFree(e.bloomA); bloomFree(e.bloomB);
+    for (BloomFilter& f : e.slices) bloomFree(f);
+    e.slices.clear();
 }
 
 bool runFile(const std::string& path, const EngineSettings& s, EngineResults& out,

@@ -15,7 +15,7 @@ On real traffic, how small can fixed-memory sketches be before a detector built 
 | Side | Structures (all written by us) | Cost per record | Memory |
 |---|---|---|---|
 | Exact (answer key) | Hash table with separate chaining, bounded min-heap for top-k | expected O(1) | grows: Θ(devices + connections) |
-| Approximate | Count-Min Sketch (d × w), Bloom filters with double hashing, k-candidate list | Θ(d), Θ(h) | fixed |
+| Approximate | Count-Min Sketch (d × w, standard or conservative update), Bloom filters with double hashing (never, reset, rotate or sliding-window forgetting), Stable Bloom filter, k-candidate list | Θ(d), Θ(h); Stable Bloom Θ(h + P) | fixed |
 | Detection | Decision tree (CART, weighted Gini) on 7 per-window features from either side; fixed thresholds as the baseline | O(depth) per device | small |
 | Streaming | Parsers for our CSV, Zeek conn.log, tshark and nfdump; min-heap reorder buffer for out-of-order timestamps | Θ(log k) with reordering | Θ(k) |
 
@@ -44,6 +44,10 @@ Scenarios within 0.02 F1 of exact at 1 MB: never 11/13, reset 9/13, rotate 7/13.
 - **Some botnets are hard for every method:** Sogou (scenario 7, exact F1 0.24) and Virut (scenario 13, 0.38).
 
 Figures: `results/figures/fig_loso_difference.png`, `fig_loso_heatmap.png`, `fig_loso_exact_by_scenario.png`; statistics in `results/loso_summary.csv`. Reproduce with `monitor loso` (see Run) and `python scripts/analyze_loso.py results/loso_full.csv`.
+
+### Modern traffic and the control experiment
+- **CTU-SME-11 (real network, February 2023), trained on all 13 CTU-13 scenarios:** never-reset sketches at 256 KB or more match exact counting (F1 0.281 vs 0.280) on four Windows machines. The 2011-trained detector itself transfers weakly to 2023 malware (exact F1 0.28 vs 0.69 within CTU-13); naively mixing the two networks in training lowered both.
+- **Control: exact counting that forgets the same way.** Exact counting cleared every window matches reset-every-window sketches (CTU-13: 0.679 vs 0.679; CTU-SME-11: 0.297 vs 0.298), and exact counting with two rotating tables matches rotating sketches (0.249 vs 0.250). The differences between Bloom modes come from how "new connection" is defined, not from sketch errors.
 
 ### System measurements
 - **At backbone scale the sketches are faster:** on 10 million CAIDA 2026 packets, exact counting takes about 1,107 ns per record and the sketches about 652 ns, because the exact tables outgrow the CPU cache.
@@ -88,9 +92,11 @@ In the console: pick a scenario preset (for example *Rbot DDoS · scenario 11*),
 | `monitor bench FILE...` | Speed, memory, Count-Min and Bloom filter error from 16 KB to 1 MB, 5 timed runs |
 | `monitor mlsweep TEST TRAIN --window 10` | Detection F1 against sketch memory, 16 KB to 4 MB |
 | `monitor loso S1.csv ... S13.csv --truth-net 147.32.0.0/16 --seeds 3 --resume` | Leave-one-scenario-out: train on the other scenarios, test on each; every memory size and Bloom mode, mean F1 with 95% confidence intervals; `--resume` continues a stopped run |
+| `monitor crosstest TRAIN... --test T1.csv,T2.csv --truth-net NET --test-truth-net NET2` | Cross-dataset test: train on one set of captures (for example CTU-13, 2011), test on another (CTU-SME-11, 2023); same output and `--resume` as `loso` |
 | `monitor features FILE` · `monitor train F.csv --side approx` · `monitor test F2.csv --model T.txt` | Build features, train a tree (prints its rules), test it |
 
 Common options: `--mem KB`, `--window SEC`, `--bloom never|reset|rotate`, `--k N`, `--scan N`, `--flood N`.
+R3 baselines: `--bloom sliding` (with `--slices S`: S per-window filters; rotate is S = 2), `--bloom stable` (Stable Bloom filter, Deng and Rafiei 2006), `--exact-forget never|window|rotate` (exact side that forgets like the Bloom modes), `--cms conservative` (conservative-update Count-Min).
 Experiment controls: `--seed N` (hash seed; 0 reproduces the original runs), `--offset S` (shift window boundaries), `--truth-net NET` (count infected hosts only inside the labeled network).
 Analyst options: `--local-net 147.32.0.0/16`, `--min-flows 3`, `--allow IP,IP` (or `@file`), `--reorder N`.
 
@@ -104,6 +110,18 @@ Analyst options: `--local-net 147.32.0.0/16`, `--min-flows 3`, `--allow IP,IP` (
 
 Live formats carry no attack labels; their alerts are unverified. Only capture traffic on networks you own or are allowed to monitor.
 
+## Deploy (free, Docker)
+The `Dockerfile` builds the server, runs the unit and server tests (a failing test stops the build), and packs the
+server with the web pages, the trained trees and the real 10-minute CTU-13 sample. CAIDA data is never included.
+```bash
+docker build -t sketch-radar .
+docker run -p 8080:8080 sketch-radar        # then open http://localhost:8080/console.html
+```
+On Render (free tier): New → Web Service → connect this repository → it detects the Dockerfile → Instance type Free → Create.
+Render sets `PORT`, which the server reads, and the container listens on 0.0.0.0. A free service sleeps after
+15 minutes without visitors, so the first page load after that takes about 30 seconds. The public demo runs the
+real CTU-13 sample; sessions are shared by everyone using the page.
+
 ## Data
 | Dataset | Used for | Records |
 |---|---|---|
@@ -116,7 +134,7 @@ CTU-13 labels each flow as botnet, verified normal or background; background tra
 
 ## Tests
 ```bash
-./run_tests                 # 89 unit tests: every structure, the parsers and sources, the engine, the tree
+./run_tests                 # 105 unit tests: every structure, the parsers and sources, the engine, the tree
 ./run_server_tests          # 35 server tests: JSON, URLs, settings, every route without a socket, a full live session
 python tests/run_tests.py   # 22 end-to-end tests of the real program and menu; writes results/test_results.md
 ```

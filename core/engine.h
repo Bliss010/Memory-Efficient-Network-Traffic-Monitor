@@ -11,6 +11,7 @@
 #include "count_min_sketch.h"
 #include "approx_topk.h"
 #include "bloom_filter.h"
+#include "stable_bloom.h"
 #include "decision_tree.h"
 
 // An IPv4 network such as 147.32.0.0/16 ("home network" in tools like Zeek and Snort).
@@ -26,7 +27,12 @@ bool parseIpNets(const std::string& text, std::vector<IpNet>& out);
 bool inNetworks(const std::string& ip, const std::vector<IpNet>& nets);
 
 // How the Bloom filter is reset between time windows.
-enum BloomMode { BLOOM_NEVER = 0, BLOOM_RESET = 1, BLOOM_ROTATE = 2 };
+// never/reset/rotate: our three modes; sliding: S slices, one per window (rotate is S = 2);
+// stable: Stable Bloom filter (Deng and Rafiei 2006), forgets gradually instead of by window.
+enum BloomMode { BLOOM_NEVER = 0, BLOOM_RESET = 1, BLOOM_ROTATE = 2, BLOOM_SLIDING = 3, BLOOM_STABLE = 4 };
+// How the EXACT side forgets connections: never (the answer key), every window, or two tables taking turns.
+enum ExactForget { EXACT_NEVER = 0, EXACT_WINDOW = 1, EXACT_ROTATE = 2 };
+std::string exactForgetName(int mode);
 std::string bloomModeName(int mode);
 
 struct EngineSettings {
@@ -39,12 +45,20 @@ struct EngineSettings {
     long floodThreshold = 5000;    // flows per window before a "flood" alert
     double windowSeconds = 60;     // window length in traffic time
     int bloomMode = BLOOM_ROTATE;
+    int bloomSlices = 4;                   // BLOOM_SLIDING: windows remembered
+    int exactForget = EXACT_NEVER;         // exact side's forgetting (EXACT_NEVER = original behaviour)
+    bool cmsConservative = false;          // conservative update for every Count-Min Sketch
     int candidates = 64;           // size of the approximate per-window candidate lists
     std::ostream* featuresOut = nullptr;   // if set, one feature row per device per window
     // Analyst filters (both off by default, so research results are unchanged):
     std::vector<IpNet> localNets;          // if not empty, only devices inside these networks can be alerted on
     long minFlows = 1;                     // a device needs at least this many flows in a window to be alerted on
     std::vector<std::string> allowList;    // known devices (servers, scanners we run) that are never alerted on
+    // Experiment controls (defaults reproduce the original behaviour):
+    unsigned int seed = 0;                 // hash seed for all sketches (repeated runs); 0 = original seeds
+    double windowOffset = 0;               // shift window boundaries by this many seconds (0 to window length)
+    std::vector<IpNet> truthNets;          // if set, labels outside these networks count as background (not scored)
+    bool featuresLabeledOnly = false;      // features output: skip unlabeled (background) device-windows
     bool keepHistory = true;               // false for live monitoring: forget each window's alerts after the hook
     const DecisionTree* treeExact = nullptr;    // if set, alerts come from these trees instead of thresholds
     const DecisionTree* treeApprox = nullptr;
@@ -120,6 +134,10 @@ struct Engine {
     CountMinSketch cmsDevices, cmsWinNew, cmsWinFlows, cmsWinBytes, cmsWinPorts;
     ApproxTopK topDevices, candNew, candFlows;
     BloomFilter bloomA, bloomB, bloomPorts;
+    std::vector<BloomFilter> slices;       // BLOOM_SLIDING
+    size_t sliceCur = 0;
+    StableBloom stable;                    // BLOOM_STABLE
+    ExactTable pairsPrev;                  // EXACT_ROTATE
     BloomFilter* bloomCur = nullptr;
     BloomFilter* bloomPrev = nullptr;
     // Live hook: called when a window closes, before its per-window tables are cleared.
@@ -142,6 +160,11 @@ bool runFile(const std::string& path, const EngineSettings& s, EngineResults& ou
 // Loads all records (used by the benchmark so file reading is not timed).
 bool loadRecords(const std::string& path, std::vector<Record>& recs, long& badLines);
 void runRecords(const std::vector<Record>& recs, const EngineSettings& s, EngineResults& out);
+
+// Share of the sketch side's "seen connection" structure that is in use (bits set or non-zero cells).
+double currentBloomFill(const Engine& e);
+// Memory of the sketch side's connection filter (Bloom, sliding slices or Stable Bloom), in bytes.
+size_t connectionFilterBytes(const Engine& e);
 
 class TrafficSource;
 // Streams any traffic source (replay, follow, stdin) through an engine that the caller set up.

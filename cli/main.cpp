@@ -9,6 +9,11 @@
 //   monitor mlsweep TEST.csv TRAIN.csv [...] -> detection vs. sketch memory (16 KB to 4 MB)
 //   monitor stream FILE [--source replay|follow] [--format auto|csv|zeek|tshark|nfdump] [--speed X]
 //   tshark ... | monitor stream --source stdin --format tshark   -> live console monitor
+//   monitor loso S1.csv S2.csv ... [--mems ...] [--blooms ...] [--seeds N] [--offsets ...] [--truth-net NET]
+//                                             -> leave-one-scenario-out, mean F1 with 95% CI over repeated runs
+//   monitor crosstest TRAIN... --test T1.csv,T2.csv [--test-truth-net NET] -> train on one set, test on another
+//   R3 options: --bloom sliding|stable (--slices N), --exact-forget never|window|rotate, --cms standard|conservative
+//   Experiment controls: --seed N (hash seed, 0 = original), --offset S (window shift), --truth-net 147.32.0.0/16
 //   Analyst filters: --local-net 147.32.0.0/16[,10.0.0.0/8] --min-flows 3 --allow 1.2.3.4,5.6.7.8 (or --allow @file)
 //   Out-of-order capture timestamps: --reorder 100000 (min-heap reorder buffer)
 // Options: --mem KB --scan N --flood N --window SEC --bloom never|reset|rotate --k N --runs N --out PATH
@@ -16,6 +21,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <map>
+#include <sstream>
 #include <memory>
 #include <cstdio>
 #include <cmath>
@@ -55,10 +62,12 @@ static std::string baseName(const std::string& path) {
     return dot == std::string::npos ? name : name.substr(0, dot);
 }
 
-static int parseBloom(const std::string& s) {
-    if (s == "never") return BLOOM_NEVER;
-    if (s == "reset") return BLOOM_RESET;
-    if (s == "rotate") return BLOOM_ROTATE;
+static int parseBloom(const std::string& v) {
+    if (v == "never") return BLOOM_NEVER;
+    if (v == "reset") return BLOOM_RESET;
+    if (v == "rotate") return BLOOM_ROTATE;
+    if (v == "sliding") return BLOOM_SLIDING;
+    if (v == "stable") return BLOOM_STABLE;
     return -1;
 }
 
@@ -67,6 +76,10 @@ static std::string optSide = "exact", optModel;
 static int optDepth = 6;
 static double optWeight = 10;
 static float optThreshold = -1;   // -1 = keep the model's own setting
+static std::string optMems = "16,64,256,1024,4096", optBlooms = "rotate,never,reset", optOffsets = "0";
+static int optSeeds = 1;
+static bool optResume = false;
+static std::string optTestFiles, optTestTruthNet;
 static std::string optModelExact, optModelApprox;
 static std::string optSource = "replay", optFormat = "auto";
 static double optSpeed = 0;
@@ -120,6 +133,28 @@ static bool parseOptions(int argc, char** argv, int start, EngineSettings& s, st
             else if (a == "--model-approx" && next(v)) optModelApprox = v;
             else if (a == "--depth" && next(v)) optDepth = std::stoi(v);
             else if (a == "--weight" && next(v)) optWeight = std::stod(v);
+            else if (a == "--seed" && next(v)) s.seed = static_cast<unsigned int>(std::stoul(v));
+            else if (a == "--offset" && next(v)) s.windowOffset = std::stod(v);
+            else if (a == "--truth-net" && next(v)) { if (!parseIpNets(v, s.truthNets)) return false; }
+            else if (a == "--mems" && next(v)) optMems = v;
+            else if (a == "--blooms" && next(v)) optBlooms = v;
+            else if (a == "--seeds" && next(v)) optSeeds = std::stoi(v);
+            else if (a == "--offsets" && next(v)) optOffsets = v;
+            else if (a == "--resume") optResume = true;
+            else if (a == "--slices" && next(v)) { s.bloomSlices = std::stoi(v); if (s.bloomSlices < 2) return false; }
+            else if (a == "--exact-forget" && next(v)) {
+                if (v == "never") s.exactForget = EXACT_NEVER;
+                else if (v == "window") s.exactForget = EXACT_WINDOW;
+                else if (v == "rotate") s.exactForget = EXACT_ROTATE;
+                else return false;
+            }
+            else if (a == "--cms" && next(v)) {
+                if (v == "standard") s.cmsConservative = false;
+                else if (v == "conservative") s.cmsConservative = true;
+                else return false;
+            }
+            else if (a == "--test" && next(v)) optTestFiles = v;
+            else if (a == "--test-truth-net" && next(v)) optTestTruthNet = v;
             else if (a == "--threshold" && next(v)) optThreshold = std::stof(v);
             else if (a == "--bloom" && next(v)) { s.bloomMode = parseBloom(v); if (s.bloomMode < 0) return false; }
             else if (a.rfind("--", 0) == 0) return false;
@@ -541,6 +576,395 @@ static int commandStream(EngineSettings s, const std::vector<std::string>& files
     return 0;
 }
 
+
+// ---------- monitor loso: leave-one-scenario-out with repeated runs ----------
+static std::vector<std::string> splitList(const std::string& s) {
+    std::vector<std::string> out;
+    std::string cur;
+    for (char c : s) { if (c == ',') { if (!cur.empty()) out.push_back(cur); cur.clear(); } else cur += c; }
+    if (!cur.empty()) out.push_back(cur);
+    return out;
+}
+
+// Two-sided 95% Student t critical value for n - 1 degrees of freedom (n samples).
+static double tCritical95(int n) {
+    static const double t[] = {0, 12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228,
+                               2.201, 2.179, 2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086};
+    int df = n - 1;
+    if (df < 1) return 0;
+    return df <= 20 ? t[df] : 1.96;
+}
+
+static void meanCI(const std::vector<double>& v, double& mean, double& half) {
+    mean = 0; half = 0;
+    if (v.empty()) return;
+    for (double x : v) mean += x;
+    mean /= v.size();
+    if (v.size() < 2) return;
+    double ss = 0;
+    for (double x : v) ss += (x - mean) * (x - mean);
+    double sd = std::sqrt(ss / (v.size() - 1));
+    half = tCritical95(static_cast<int>(v.size())) * sd / std::sqrt(static_cast<double>(v.size()));
+}
+
+// Usage: monitor loso S1.csv S2.csv ... [--mems 16,64,256,1024,4096] [--blooms rotate,never,reset]
+//                     [--seeds 3] [--offsets 0,5] [--truth-net 147.32.0.0/16] [--window 10] [--out FILE] [--resume]
+// --resume keeps the runs already saved in FILE and continues with the rest (results are written after every run).
+// For every scenario: train a tree on all the other scenarios, test it on this one. Repeated for every
+// memory size, Bloom reset mode, hash seed and window offset. Prints the mean F1 over the test scenarios
+// with a 95% confidence interval over the repeated runs, and the total infected hosts caught.
+static int commandLoso(EngineSettings base, const std::vector<std::string>& files, std::string outPath) {
+    if (files.size() < 3) { std::cerr << "Usage: monitor loso S1.csv S2.csv S3.csv ... (at least 3 scenarios)\n"; return 1; }
+    std::vector<long> mems;
+    for (const std::string& t : splitList(optMems)) mems.push_back(std::stol(t));
+    std::vector<BloomMode> blooms;
+    for (const std::string& t : splitList(optBlooms)) {
+        int mode = parseBloom(t);
+        if (mode < 0) { std::cerr << "Unknown Bloom mode " << t << " (never, reset, rotate, sliding, stable)\n"; return 1; }
+        blooms.push_back(static_cast<BloomMode>(mode));
+    }
+    std::vector<double> offsets;
+    for (const std::string& t : splitList(optOffsets)) offsets.push_back(std::stod(t));
+    if (mems.empty() || blooms.empty() || offsets.empty() || optSeeds < 1) { std::cerr << "Empty --mems, --blooms, --offsets or --seeds\n"; return 1; }
+    for (double o : offsets) if (o < 0 || o >= base.windowSeconds) { std::cerr << "Offsets must be from 0 to below the window length\n"; return 1; }
+
+    if (outPath.empty()) outPath = "results/loso.csv";
+    const size_t n = files.size();
+
+    // --resume: keep the runs already saved in the output file (all n test scenarios present) and skip them.
+    std::map<std::string, std::vector<TreeScore>> done;   // side|mem|bloom|seed|offset -> scores in file order
+    std::map<std::string, std::vector<std::string>> doneLines;
+    std::vector<std::string> groupOrder;
+    std::string headerLine;
+    bool appendMode = false;
+    if (optResume) {
+        std::ifstream old(outPath);
+        std::string line;
+        if (old && std::getline(old, line) && line.rfind("test,side,", 0) == 0) {
+            headerLine = line;
+            while (std::getline(old, line)) {
+                std::vector<std::string> f;
+                std::string cur;
+                for (char c : line) { if (c == ',') { f.push_back(cur); cur.clear(); } else if (c != '\r') cur += c; }
+                f.push_back(cur);
+                if (f.size() < 15) continue;
+                TreeScore t;
+                t.precision = std::stod(f[6]); t.recall = std::stod(f[7]); t.f1 = std::stod(f[8]); t.fpr = std::stod(f[9]);
+                t.hostsCaught = std::stol(f[10]); t.hostsTotal = std::stol(f[11]); t.falseHosts = std::stol(f[12]);
+                std::ostringstream off;
+                off << std::stod(f[5]);
+                std::string key = f[1] + "|" + f[2] + "|" + f[3] + "|" + f[4] + "|" + off.str();
+                if (!done.count(key)) groupOrder.push_back(key);
+                done[key].push_back(t);
+                doneLines[key].push_back(line);
+            }
+            appendMode = true;
+        }
+        old.close();
+        // Keep only complete groups: a run stopped half-way is removed from the file and done again.
+        size_t complete = 0, dropped = 0;
+        if (appendMode) {
+            std::ofstream clean(outPath, std::ios::trunc);
+            clean << headerLine << "\n";
+            for (const std::string& key : groupOrder) {
+                if (done[key].size() > n) {           // leftovers of a stopped run before a complete copy: keep the complete copy
+                    done[key].erase(done[key].begin(), done[key].end() - static_cast<long>(n));
+                    doneLines[key].erase(doneLines[key].begin(), doneLines[key].end() - static_cast<long>(n));
+                }
+                if (done[key].size() == n) {
+                    complete++;
+                    for (const std::string& l : doneLines[key]) clean << l << "\n";
+                } else {
+                    dropped++;
+                    done.erase(key);
+                }
+            }
+        }
+        std::cout << "Resuming: " << complete << " finished run group(s) found in " << outPath;
+        if (dropped) std::cout << " (" << dropped << " unfinished run removed, it will be done again)";
+        std::cout << "\n";
+    }
+    std::ofstream csv(outPath, appendMode ? std::ios::app : std::ios::trunc);
+    if (!csv) { std::cerr << "Could not write " << outPath << "\n"; return 1; }
+    if (!appendMode)
+        csv << "test,side,memory_kb,bloom,seed,offset,precision,recall,f1,fpr,hosts_caught,hosts_total,false_hosts,train_samples,test_samples\n";
+    auto finished = [&](const std::string& side, const std::string& mem, const std::string& bloom, unsigned seed, double offset,
+                        std::vector<TreeScore>& scores) {
+        std::ostringstream off;
+        off << offset;
+        auto it = done.find(side + "|" + mem + "|" + bloom + "|" + std::to_string(seed) + "|" + off.str());
+        if (it == done.end() || it->second.size() != n) return false;
+        scores = it->second;
+        return true;
+    };
+    std::cout << "Leave-one-scenario-out over " << n << " scenarios, window " << base.windowSeconds << " s, "
+              << optSeeds << " seed(s), " << offsets.size() << " offset(s)"
+              << (base.truthNets.empty() ? "" : ", ground truth inside the labeled network") << "\n";
+
+    // results[side|mem|bloom] -> list over runs (seed, offset) of: macro F1 over tests, hosts caught, hosts total
+    struct Agg { std::vector<double> macroF1; long caught = 0, total = 0; std::vector<double> worst; };
+    std::map<std::string, Agg> agg;
+    std::vector<std::string> order;
+    auto addRun = [&](const std::string& key, const std::vector<TreeScore>& scores) {
+        if (!agg.count(key)) order.push_back(key);
+        Agg& a = agg[key];
+        double sum = 0, worst = 1;
+        for (const TreeScore& t : scores) { sum += t.f1; a.caught += t.hostsCaught; a.total += t.hostsTotal; if (t.f1 < worst) worst = t.f1; }
+        a.macroF1.push_back(sum / scores.size());
+        a.worst.push_back(worst);
+    };
+    auto trainAndTest = [&](const std::vector<std::vector<Sample>>& per, const std::string& side, std::vector<TreeScore>& out,
+                            const std::string& memText, const std::string& bloomText, unsigned seed, double offset) {
+        out.clear();
+        for (size_t i = 0; i < n; i++) {
+            std::vector<Sample> train;
+            for (size_t j = 0; j < n; j++) if (j != i) train.insert(train.end(), per[j].begin(), per[j].end());
+            DecisionTree tree;
+            tree.side = side; tree.maxDepth = optDepth; tree.maxWeight = optWeight;
+            if (optThreshold >= 0) tree.decision = optThreshold;
+            trainTree(tree, train);
+            TreeScore t = scoreOnly(tree, per[i]);
+            out.push_back(t);
+            csv << baseName(files[i]) << "," << side << "," << memText << "," << bloomText << "," << seed << "," << offset << ","
+                << t.precision << "," << t.recall << "," << t.f1 << "," << t.fpr << "," << t.hostsCaught << "," << t.hostsTotal << ","
+                << t.falseHosts << "," << train.size() << "," << per[i].size() << "\n";
+        }
+    };
+
+    int runs = 0, totalRuns = optSeeds * static_cast<int>(offsets.size()) * static_cast<int>(mems.size() * blooms.size());
+    for (int seedIndex = 0; seedIndex < optSeeds; seedIndex++) {
+        unsigned seed = base.seed + static_cast<unsigned>(seedIndex);
+        for (double offset : offsets) {
+            bool exactDone = false;
+            for (BloomMode bloom : blooms) {
+                for (long mem : mems) {
+                    EngineSettings s = base;
+                    s.memoryKB = mem; s.bloomMode = bloom; s.seed = seed; s.windowOffset = offset;
+                    s.featuresLabeledOnly = true;
+                    std::vector<TreeScore> saved;
+                    if (!exactDone && finished("exact", "0", base.exactForget == EXACT_NEVER ? "-" : exactForgetName(base.exactForget), seed, offset, saved)) { addRun("exact|-|-", saved); exactDone = true; }
+                    if (exactDone && finished("approx", std::to_string(mem), bloomModeName(bloom), seed, offset, saved)) {
+                        addRun("approx|" + std::to_string(mem) + "|" + bloomModeName(bloom), saved);
+                        runs++;
+                        std::cout << "  run " << runs << "/" << totalRuns << ": already saved, skipped\n";
+                        continue;
+                    }
+                    std::vector<std::vector<Sample>> approx(n), exact(n);
+                    for (size_t i = 0; i < n; i++) {
+                        std::string f = "results/tmp_loso_" + std::to_string(i) + ".csv";
+                        if (!makeFeatureFile(files[i], f, s)) { std::cerr << "Failed on " << files[i] << "\n"; return 1; }
+                        std::string err;
+                        loadSamples(f, "approx", approx[i], err);
+                        if (!exactDone) loadSamples(f, "exact", exact[i], err);
+                        std::remove(f.c_str());
+                    }
+                    std::vector<TreeScore> scores;
+                    if (!exactDone) {             // exact features do not depend on memory, Bloom mode or seed
+                        trainAndTest(exact, "exact", scores, "0", base.exactForget == EXACT_NEVER ? "-" : exactForgetName(base.exactForget), seed, offset);
+                        addRun("exact|-|-", scores);
+                        exactDone = true;
+                    }
+                    trainAndTest(approx, "approx", scores, std::to_string(mem), bloomModeName(bloom), seed, offset);
+                    addRun("approx|" + std::to_string(mem) + "|" + bloomModeName(bloom), scores);
+                    csv.flush();
+                    runs++;
+                    std::cout << "  run " << runs << "/" << totalRuns << ": seed " << seed << ", offset " << offset << " s, "
+                              << bloomModeName(bloom) << ", " << mem << " KB done\n" << std::flush;
+                }
+            }
+        }
+    }
+
+    std::cout << "\n side    memory   Bloom     mean F1 over scenarios (95% CI)   worst scenario F1   infected hosts caught\n";
+    for (const std::string& key : order) {
+        const Agg& a = agg[key];
+        std::vector<std::string> parts = splitList(std::string(key).replace(key.find('|'), 1, ",").replace(key.rfind('|'), 1, ","));
+        double mean, half, wmean, whalf;
+        meanCI(a.macroF1, mean, half);
+        meanCI(a.worst, wmean, whalf);
+        std::cout << " " << std::left << std::setw(7) << parts[0] << std::right << std::setw(6)
+                  << (parts[1] == "-" ? std::string("-") : parts[1] + " KB") << "   " << std::left << std::setw(8) << parts[2] << std::right
+                  << std::fixed << std::setprecision(3) << std::setw(10) << mean;
+        if (a.macroF1.size() > 1) std::cout << " +/- " << std::setw(5) << half; else std::cout << "          ";
+        std::cout << std::setw(22) << wmean << std::setw(15) << a.caught << "/" << a.total << "\n";
+    }
+    std::cout << "\nOne row per test scenario and run saved in " << outPath << "\n";
+    return 0;
+}
+
+
+// ---------- monitor crosstest: train on one set of captures, test on another ----------
+// Usage: monitor crosstest TRAIN1.csv TRAIN2.csv ... --test T1.csv,T2.csv,... [--truth-net NET] [--test-truth-net NET]
+//        [--mems ...] [--blooms ...] [--seeds N] [--window S] [--out FILE] [--resume]
+// One tree per setting is trained on all training captures and tested on every test capture
+// (for example CTU-13 2011 -> CTU-SME-11 2023). Same output columns as loso, so analyze_loso.py works on it.
+static int commandCrosstest(EngineSettings base, const std::vector<std::string>& train, std::string outPath) {
+    std::vector<std::string> test = splitList(optTestFiles);
+    if (train.empty() || test.empty()) {
+        std::cerr << "Usage: monitor crosstest TRAIN1.csv ... --test T1.csv,T2.csv,... (see the README)\n";
+        return 1;
+    }
+    std::vector<IpNet> trainNets = base.truthNets, testNets;
+    if (!optTestTruthNet.empty() && !parseIpNets(optTestTruthNet, testNets)) { std::cerr << "Bad --test-truth-net\n"; return 1; }
+    if (optTestTruthNet.empty()) testNets = trainNets;
+    std::vector<long> mems;
+    for (const std::string& t : splitList(optMems)) mems.push_back(std::stol(t));
+    std::vector<BloomMode> blooms;
+    for (const std::string& t : splitList(optBlooms)) {
+        int mode = parseBloom(t);
+        if (mode < 0) { std::cerr << "Unknown Bloom mode " << t << " (never, reset, rotate, sliding, stable)\n"; return 1; }
+        blooms.push_back(static_cast<BloomMode>(mode));
+    }
+    if (mems.empty() || blooms.empty() || optSeeds < 1) { std::cerr << "Empty --mems, --blooms or --seeds\n"; return 1; }
+    if (outPath.empty()) outPath = "results/crosstest.csv";
+    const size_t n = test.size();
+
+    // resume: keep finished groups (all n test files present), drop unfinished ones
+    std::map<std::string, std::vector<TreeScore>> done;
+    std::map<std::string, std::vector<std::string>> doneLines;
+    std::vector<std::string> groupOrder;
+    std::string headerLine;
+    bool appendMode = false;
+    if (optResume) {
+        std::ifstream old(outPath);
+        std::string line;
+        if (old && std::getline(old, line) && line.rfind("test,side,", 0) == 0) {
+            headerLine = line;
+            while (std::getline(old, line)) {
+                std::vector<std::string> f;
+                std::string cur;
+                for (char c : line) { if (c == ',') { f.push_back(cur); cur.clear(); } else if (c != '\r') cur += c; }
+                f.push_back(cur);
+                if (f.size() != 15) continue;
+                TreeScore t;
+                t.precision = std::stod(f[6]); t.recall = std::stod(f[7]); t.f1 = std::stod(f[8]); t.fpr = std::stod(f[9]);
+                t.hostsCaught = std::stol(f[10]); t.hostsTotal = std::stol(f[11]); t.falseHosts = std::stol(f[12]);
+                std::string key = f[1] + "|" + f[2] + "|" + f[3] + "|" + f[4];
+                if (!done.count(key)) groupOrder.push_back(key);
+                done[key].push_back(t);
+                doneLines[key].push_back(line);
+            }
+            appendMode = true;
+        }
+        old.close();
+        size_t complete = 0;
+        if (appendMode) {
+            std::ofstream clean(outPath, std::ios::trunc);
+            clean << headerLine << "\n";
+            for (const std::string& key : groupOrder) {
+                if (done[key].size() > n) {
+                    done[key].erase(done[key].begin(), done[key].end() - static_cast<long>(n));
+                    doneLines[key].erase(doneLines[key].begin(), doneLines[key].end() - static_cast<long>(n));
+                }
+                if (done[key].size() == n) { complete++; for (const std::string& l : doneLines[key]) clean << l << "\n"; }
+                else done.erase(key);
+            }
+        }
+        std::cout << "Resuming: " << complete << " finished run group(s) found in " << outPath << "\n";
+    }
+    std::ofstream csv(outPath, appendMode ? std::ios::app : std::ios::trunc);
+    if (!csv) { std::cerr << "Could not write " << outPath << "\n"; return 1; }
+    if (!appendMode)
+        csv << "test,side,memory_kb,bloom,seed,offset,precision,recall,f1,fpr,hosts_caught,hosts_total,false_hosts,train_samples,test_samples\n";
+
+    std::cout << "Cross-dataset test: train on " << train.size() << " capture(s), test on " << n << " capture(s), window "
+              << base.windowSeconds << " s, " << optSeeds << " seed(s)\n";
+    struct Agg { std::vector<double> macroF1, worst; long caught = 0, total = 0; };
+    std::map<std::string, Agg> agg;
+    std::vector<std::string> order;
+    auto addRun = [&](const std::string& key, const std::vector<TreeScore>& scores) {
+        if (!agg.count(key)) order.push_back(key);
+        Agg& a = agg[key];
+        double sum = 0, worst = 1;
+        for (const TreeScore& t : scores) { sum += t.f1; a.caught += t.hostsCaught; a.total += t.hostsTotal; if (t.f1 < worst) worst = t.f1; }
+        a.macroF1.push_back(sum / scores.size());
+        a.worst.push_back(worst);
+    };
+    auto features = [&](const std::string& file, EngineSettings s, const std::vector<IpNet>& nets,
+                        std::vector<Sample>& approx, std::vector<Sample>* exact) {
+        s.truthNets = nets;
+        s.featuresLabeledOnly = true;
+        std::string f = "results/tmp_cross.csv", err;
+        if (!makeFeatureFile(file, f, s)) return false;
+        loadSamples(f, "approx", approx, err);
+        if (exact) loadSamples(f, "exact", *exact, err);
+        std::remove(f.c_str());
+        return true;
+    };
+    auto runSide = [&](const std::string& side, const std::vector<Sample>& trainSet, const std::vector<std::vector<Sample>>& testSets,
+                       const std::string& memText, const std::string& bloomText, unsigned seed, std::vector<TreeScore>& scores) {
+        DecisionTree tree;
+        tree.side = side; tree.maxDepth = optDepth; tree.maxWeight = optWeight;
+        if (optThreshold >= 0) tree.decision = optThreshold;
+        trainTree(tree, trainSet);
+        scores.clear();
+        for (size_t i = 0; i < n; i++) {
+            TreeScore t = scoreOnly(tree, testSets[i]);
+            scores.push_back(t);
+            csv << baseName(test[i]) << "," << side << "," << memText << "," << bloomText << "," << seed << ",0,"
+                << t.precision << "," << t.recall << "," << t.f1 << "," << t.fpr << "," << t.hostsCaught << "," << t.hostsTotal << ","
+                << t.falseHosts << "," << trainSet.size() << "," << testSets[i].size() << "\n";
+        }
+        csv.flush();
+    };
+
+    int runs = 0, totalRuns = optSeeds * static_cast<int>(mems.size() * blooms.size());
+    for (int si = 0; si < optSeeds; si++) {
+        unsigned seed = base.seed + static_cast<unsigned>(si);
+        bool exactDone = false;
+        for (BloomMode bloom : blooms) {
+            for (long mem : mems) {
+                EngineSettings s = base;
+                s.memoryKB = mem; s.bloomMode = bloom; s.seed = seed; s.windowOffset = 0;
+                std::string key = "approx|" + std::to_string(mem) + "|" + bloomModeName(bloom) + "|" + std::to_string(seed);
+                std::string exactKey = "exact|0|-|" + std::to_string(seed);
+                if (!exactDone && done.count(exactKey)) { addRun("exact|-|-", done[exactKey]); exactDone = true; }
+                if (exactDone && done.count(key)) {
+                    addRun("approx|" + std::to_string(mem) + "|" + bloomModeName(bloom), done[key]);
+                    runs++;
+                    std::cout << "  run " << runs << "/" << totalRuns << ": already saved, skipped\n";
+                    continue;
+                }
+                std::vector<Sample> trainA, trainE;
+                for (const std::string& f : train) {
+                    std::vector<Sample> a, e;
+                    if (!features(f, s, trainNets, a, exactDone ? nullptr : &e)) { std::cerr << "Failed on " << f << "\n"; return 1; }
+                    trainA.insert(trainA.end(), a.begin(), a.end());
+                    trainE.insert(trainE.end(), e.begin(), e.end());
+                }
+                std::vector<std::vector<Sample>> testA(n), testE(n);
+                for (size_t i = 0; i < n; i++)
+                    if (!features(test[i], s, testNets, testA[i], exactDone ? nullptr : &testE[i])) { std::cerr << "Failed on " << test[i] << "\n"; return 1; }
+                std::vector<TreeScore> scores;
+                if (!exactDone) {
+                    runSide("exact", trainE, testE, "0", "-", seed, scores);
+                    addRun("exact|-|-", scores);
+                    exactDone = true;
+                }
+                runSide("approx", trainA, testA, std::to_string(mem), bloomModeName(bloom), seed, scores);
+                addRun("approx|" + std::to_string(mem) + "|" + bloomModeName(bloom), scores);
+                runs++;
+                std::cout << "  run " << runs << "/" << totalRuns << ": seed " << seed << ", " << bloomModeName(bloom) << ", " << mem << " KB done\n" << std::flush;
+            }
+        }
+    }
+    std::cout << "\n side    memory   Bloom     mean F1 over test captures (95% CI)   worst capture F1   infected hosts caught\n";
+    for (const std::string& key : order) {
+        const Agg& a = agg[key];
+        std::vector<std::string> parts = splitList(std::string(key).replace(key.find('|'), 1, ",").replace(key.rfind('|'), 1, ","));
+        double mean, half, wmean, whalf;
+        meanCI(a.macroF1, mean, half);
+        meanCI(a.worst, wmean, whalf);
+        std::cout << " " << std::left << std::setw(7) << parts[0] << std::right << std::setw(6)
+                  << (parts[1] == "-" ? std::string("-") : parts[1] + " KB") << "   " << std::left << std::setw(8) << parts[2] << std::right
+                  << std::fixed << std::setprecision(3) << std::setw(10) << mean;
+        if (a.macroF1.size() > 1) std::cout << " +/- " << std::setw(5) << half; else std::cout << "          ";
+        std::cout << std::setw(24) << wmean << std::setw(15) << a.caught << "/" << a.total << "\n";
+    }
+    std::cout << "\nOne row per test capture and run saved in " << outPath << "\n";
+    return 0;
+}
+
 // ---------- menu ----------
 static void showMenu() {
     std::cout << "\n===== Streaming Network Traffic Monitor =====\n"
@@ -635,6 +1059,8 @@ int main(int argc, char** argv) {
     if (cmd == "train") return commandTrain(files, optSide, optDepth, outPath);
     if (cmd == "test") return commandTest(files, optModel);
     if (cmd == "mlsweep") return commandMlSweep(s, files, outPath);
+    if (cmd == "loso") return commandLoso(s, files, outPath);
+    if (cmd == "crosstest") return commandCrosstest(s, files, outPath);
     std::cerr << "Unknown command. Use: run, bench, sweep, features, train, or test (or no arguments for the menu).\n";
     return 1;
 }

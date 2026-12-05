@@ -6,7 +6,7 @@ static int columnFor(const CountMinSketch& cms, const std::string& key, int r) {
     return static_cast<int>(hashWithSeed(key, cms.seeds[r]) % cms.width);
 }
 
-bool cmsInit(CountMinSketch& cms, long memoryKB, int depth) {
+bool cmsInit(CountMinSketch& cms, long memoryKB, int depth, unsigned int salt) {
     if (memoryKB <= 0 || depth <= 0) return false;
     long totalCounters = memoryKB * 1024 / static_cast<long>(sizeof(unsigned int));
     long width = totalCounters / depth;
@@ -19,6 +19,7 @@ bool cmsInit(CountMinSketch& cms, long memoryKB, int depth) {
     cms.seeds = new unsigned int[depth];
     for (int r = 0; r < depth; r++) {
         cms.seeds[r] = 0x9E3779B9u * static_cast<unsigned int>(r + 1);  // different seed per row
+        if (salt) cms.seeds[r] ^= salt * 0x85EBCA6Bu + 0x7F4A7C15u;        // repeated runs: other hash functions
     }
     return true;
 }

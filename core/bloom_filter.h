@@ -13,10 +13,12 @@ struct BloomFilter {
     size_t bits = 0;            // m
     int hashes = 0;             // h
     size_t inserted = 0;
+    unsigned int seed1 = 0x12345678u, seed2 = 0x9abcdef1u;   // the two hashes of double hashing
 };
 
 // Sets up a filter that uses memoryBytes of bits and h hash functions.
-bool bloomInit(BloomFilter& b, size_t memoryBytes, int h);
+// salt changes both hash seeds (for repeated experiments); salt 0 keeps the original seeds.
+bool bloomInit(BloomFilter& b, size_t memoryBytes, int h, unsigned int salt = 0);
 void bloomInsert(BloomFilter& b, const std::string& key);
 bool bloomContains(const BloomFilter& b, const std::string& key);
 void bloomClear(BloomFilter& b);

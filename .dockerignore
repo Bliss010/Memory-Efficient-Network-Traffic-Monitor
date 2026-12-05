@@ -1,0 +1,12 @@
+.git
+build
+data/*
+!data/sample
+!data/README.md
+results
+*.exe
+monitor
+monitor-server
+run_tests
+run_server_tests
+scripts/__pycache__
