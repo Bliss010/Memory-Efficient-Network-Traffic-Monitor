@@ -1,4 +1,3 @@
-<img src="web/logo.svg" width="72" alt="Sketch-Radar logo">
 
 # Sketch-Radar
 
