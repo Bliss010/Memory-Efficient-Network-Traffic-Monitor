@@ -42,11 +42,15 @@ static void writeAlgorithms(Json& j, const Engine& e) {
          .key("windowWidth").value(e.cmsWinFlows.width).key("sketches").value(5)
          .key("bytes").value(cmsMemoryBytes(e.cmsDevices) + cmsMemoryBytes(e.cmsWinNew) + cmsMemoryBytes(e.cmsWinFlows) +
                              cmsMemoryBytes(e.cmsWinBytes) + cmsMemoryBytes(e.cmsWinPorts)).endObject();
-        const BloomFilter* cur = e.bloomCur ? e.bloomCur : &e.bloomA;
-        j.key("bloom").beginObject().key("bits").value(cur->bits).key("hashes").value(cur->hashes)
-         .key("mode").value(bloomModeName(e.s.bloomMode)).key("fill").value(bloomFillRatio(*cur))
-         .key("inserted").value(cur->inserted)
-         .key("bytes").value(bloomMemoryBytes(e.bloomA) + bloomMemoryBytes(e.bloomB) + bloomMemoryBytes(e.bloomPorts)).endObject();
+        const size_t filterBytes = connectionFilterBytes(e);
+        int hashes = e.s.bloomMode == BLOOM_STABLE ? e.stable.hashes : 4;
+        size_t inserted = e.s.bloomMode == BLOOM_STABLE ? e.stable.inserted
+                        : e.s.bloomMode == BLOOM_SLIDING ? (e.slices.empty() ? 0 : e.slices[e.sliceCur].inserted)
+                        : (e.bloomCur ? e.bloomCur->inserted : 0);
+        j.key("bloom").beginObject().key("bits").value(filterBytes * 8).key("hashes").value(hashes)
+         .key("mode").value(bloomModeName(e.s.bloomMode)).key("fill").value(currentBloomFill(e))
+         .key("inserted").value(inserted)
+         .key("bytes").value(filterBytes + bloomMemoryBytes(e.bloomPorts)).endObject();
         j.key("topCandidates").beginObject().key("k").value(e.topDevices.capacity).endObject();
     }
     if (e.s.treeExact || e.s.treeApprox) {
@@ -62,8 +66,8 @@ static void writeAlgorithms(Json& j, const Engine& e) {
 
 static size_t sketchBytesOf(const Engine& e) {
     return cmsMemoryBytes(e.cmsDevices) + cmsMemoryBytes(e.cmsWinNew) + cmsMemoryBytes(e.cmsWinFlows) +
-           cmsMemoryBytes(e.cmsWinBytes) + cmsMemoryBytes(e.cmsWinPorts) + bloomMemoryBytes(e.bloomA) +
-           bloomMemoryBytes(e.bloomB) + bloomMemoryBytes(e.bloomPorts) + topkMemoryBytes(e.topDevices) +
+           cmsMemoryBytes(e.cmsWinBytes) + cmsMemoryBytes(e.cmsWinPorts) + connectionFilterBytes(e) +
+           bloomMemoryBytes(e.bloomPorts) + topkMemoryBytes(e.topDevices) +
            topkMemoryBytes(e.candNew) + topkMemoryBytes(e.candFlows);
 }
 
@@ -394,7 +398,7 @@ std::string MonitorService::statusJson() const {
          .key("recordsPerSecond").value(recordsPerSecond_).key("windows").value(e.windowIndex)
          .key("badLines").value(source_ ? source_->badLines : 0).key("outOfOrder").value(e.r.outOfOrder)
          .key("exactBytes").value(exactBytesNow(e)).key("sketchBytes").value(sketchBytes_)
-         .key("devicesExact").value(e.devices.size).key("bloomFill").value(e.s.runApprox && e.bloomCur ? bloomFillRatio(*e.bloomCur) : 0.0)
+         .key("devicesExact").value(e.devices.size).key("bloomFill").value(currentBloomFill(e))
          .key("infectedSeen").value(e.allAttackers.size).key("caughtExact").value(e.caughtE.size).key("caughtSketch").value(e.caughtA.size)
          .key("settings").beginObject().key("memoryKB").value(e.s.memoryKB).key("windowSeconds").value(e.s.windowSeconds)
          .key("bloom").value(bloomModeName(e.s.bloomMode)).key("speed").value(config_.speed).key("minFlows").value(e.s.minFlows)

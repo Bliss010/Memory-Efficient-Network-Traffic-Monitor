@@ -1,0 +1,6 @@
+file,records,bad_lines,duration_s,records_per_s,botnet_flows,normal_flows,background_flows,attack_share_pct,sources,infected_hosts,top_infected,out_of_order,top_networks
+Ubuntu.csv,3805,0,86394.935,0.0,1,3787,17,0.03,1,1,192.168.1.109,0,192.168.0.0/16
+Win7AD.csv,2365,0,86388.108,0.0,0,2335,30,0.0,2,0,,0,192.168.0.0/16
+Win7full1.csv,6667,0,86397.98,0.1,0,6664,3,0.0,3,0,,0,192.168.0.0/16
+Win7full2.csv,5831,0,86335.294,0.1,0,5822,9,0.0,8,0,,0,192.168.0.0/16
+Win7full3.csv,7604,0,86348.514,0.1,0,7601,3,0.0,4,0,,0,192.168.0.0/16

@@ -11,6 +11,15 @@ python scripts/ctu13_to_csv.py scenario11.binetflow data/ctu13/scenario11.csv
 ```
 Labels: 1 = from a botnet host, 0 = verified normal, 2 = background (processed, not scored).
 
+## CTU-SME-11 (real network, February 2023)
+11 real devices (Windows and Linux VMs, macOS, Android, iPhone, IoT) on a network in Prague for 7 days,
+infected with malware or exposed to attacks and then factory reset; 99 million expert-labeled flows
+(Benign, Malicious, Background). Stratosphere Lab, CC BY 4.0, doi:10.5281/zenodo.7958259.
+```powershell
+.\scripts\download_ctu_sme11.ps1            # default devices; -Devices All for every device
+```
+Only the labeled Zeek logs are kept; the packet captures are streamed past and never saved.
+
 ## CAIDA 100G 2026 (backbone traffic)
 Request access at caida.org. With rclone (Swift) configured as `limbo`:
 ```bash

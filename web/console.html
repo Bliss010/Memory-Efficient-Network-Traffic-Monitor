@@ -158,6 +158,11 @@ footer{grid-column:1/-1;color:var(--muted);font-size:12.5px;text-align:center;pa
 </header>
 
 <div class="page">
+  <div class="banner" id="publicNote" hidden style="grid-column:1/-1;background:#EEF8F6;border-color:#0C8577">
+    <b>Public demo.</b> Runs a real 10-minute sample of CTU-13 scenario 11 (Rbot botnet). Sessions are shared by everyone
+    using this page, and the free server may take about 30 seconds to wake up. The full experiments (13 CTU-13 scenarios,
+    CTU-SME-11, CAIDA) run on a local install.
+  </div>
   <div class="banner" id="offline" hidden style="grid-column:1/-1">
     The console needs the C++ server. From the repository root run <code>monitor-server</code>, then open
     <code>http://localhost:8080/console.html</code>.
@@ -370,14 +375,20 @@ const PRESETS = {
 function applyPreset(name) {
   const p = PRESETS[name];
   if (!p) { $("presetHint").textContent = "Custom settings."; return; }
-  const d = datasets.find(x => x.id.endsWith(p.file) && x.usable);
+  let d = datasets.find(x => x.id.endsWith(p.file) && x.usable);
+  let usingSample = false;
+  if (!d && p.file === "scenario11.csv") {              // online demo: only the real 10-minute sample is hosted
+    d = datasets.find(x => x.id.endsWith("ctu13_s11_sample.csv") && x.usable);
+    usingSample = !!d;
+  }
   if (d) $("dataset").value = d.id;
   $("speed").value = p.speed; $("window").value = p.window; $("mem").value = p.mem;
   setSeg("bloom", p.bloom); setSegAndRefresh("detector", p.det);
   $("localNet").value = p.localNet; $("minFlows").value = p.minFlows; $("reorder").value = p.reorder;
   if (p.scan) $("scan").value = p.scan;
   if (p.flood) $("flood").value = p.flood;
-  $("presetHint").textContent = d ? p.hint : `Needs ${p.file} in data/ (see data/README.md).`;
+  $("presetHint").textContent = !d ? `Needs ${p.file} in data/ (see data/README.md).`
+    : usingSample ? "Real 10-minute sample of scenario 11, around the first botnet activity. The full datasets run on a local install." : p.hint;
   dsHint();
 }
 $("preset").onchange = () => applyPreset($("preset").value);
@@ -652,8 +663,9 @@ function setConn(ok) {
     $("offline").hidden = false; setConn(false); $("startBtn").disabled = true; return;
   }
   datasets = await api("/api/datasets");
+  if (!["localhost", "127.0.0.1", ""].includes(location.hostname)) $("publicNote").hidden = false;
   fillDatasets();
-  if (datasets.some(d => d.id.endsWith("scenario11.csv"))) applyPreset("s11");
+  if (datasets.some(d => d.id.endsWith("scenario11.csv") || d.id.endsWith("ctu13_s11_sample.csv"))) applyPreset("s11");
   else { $("preset").value = "custom"; const first = datasets.find(d => d.usable); if (first) $("dataset").value = first.id; dsHint(); }
   renderAllow(await api("/api/allow"));
   const past = await api("/api/alerts?limit=400");

@@ -16,3 +16,4 @@ monitor-server.exe
 run_server_tests
 run_server_tests.exe
 __pycache__/
+.firebase/

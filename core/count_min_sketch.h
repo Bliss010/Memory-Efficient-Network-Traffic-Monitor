@@ -15,7 +15,8 @@ struct CountMinSketch {
 
 // Sets up the sketch to fit in memoryKB kilobytes of counters, with the given depth.
 // Returns false if the settings are invalid (memory or depth too small).
-bool cmsInit(CountMinSketch& cms, long memoryKB, int depth);
+// salt changes every row's hash seed (for repeated experiments); salt 0 keeps the original seeds.
+bool cmsInit(CountMinSketch& cms, long memoryKB, int depth, unsigned int salt = 0);
 
 // Standard update: adds amount to one counter in every row.
 void cmsUpdate(CountMinSketch& cms, const std::string& key, unsigned int amount = 1);

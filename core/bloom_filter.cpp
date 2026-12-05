@@ -6,7 +6,7 @@ static size_t position(const BloomFilter& b, unsigned int h1, unsigned int h2, i
     return (static_cast<size_t>(h1) + static_cast<size_t>(i) * h2) % b.bits;
 }
 
-bool bloomInit(BloomFilter& b, size_t memoryBytes, int h) {
+bool bloomInit(BloomFilter& b, size_t memoryBytes, int h, unsigned int salt) {
     if (memoryBytes < 8 || h < 1) return false;
     bloomFree(b);
     size_t words = memoryBytes / 8;
@@ -14,12 +14,15 @@ bool bloomInit(BloomFilter& b, size_t memoryBytes, int h) {
     b.bits = words * 64;
     b.hashes = h;
     b.inserted = 0;
+    b.seed1 = 0x12345678u;
+    b.seed2 = 0x9abcdef1u;
+    if (salt) { b.seed1 ^= salt * 0xC2B2AE35u + 0x165667B1u; b.seed2 ^= salt * 0x27D4EB2Fu + 0x61C88647u; }
     return true;
 }
 
 void bloomInsert(BloomFilter& b, const std::string& key) {
-    unsigned int h1 = hashWithSeed(key, 0x12345678u);
-    unsigned int h2 = hashWithSeed(key, 0x9abcdef1u) | 1u;
+    unsigned int h1 = hashWithSeed(key, b.seed1);
+    unsigned int h2 = hashWithSeed(key, b.seed2) | 1u;
     for (int i = 0; i < b.hashes; i++) {
         size_t p = position(b, h1, h2, i);
         b.words[p / 64] |= (uint64_t{1} << (p % 64));
@@ -28,8 +31,8 @@ void bloomInsert(BloomFilter& b, const std::string& key) {
 }
 
 bool bloomContains(const BloomFilter& b, const std::string& key) {
-    unsigned int h1 = hashWithSeed(key, 0x12345678u);
-    unsigned int h2 = hashWithSeed(key, 0x9abcdef1u) | 1u;
+    unsigned int h1 = hashWithSeed(key, b.seed1);
+    unsigned int h2 = hashWithSeed(key, b.seed2) | 1u;
     for (int i = 0; i < b.hashes; i++) {
         size_t p = position(b, h1, h2, i);
         if ((b.words[p / 64] & (uint64_t{1} << (p % 64))) == 0) return false;   // definitely new

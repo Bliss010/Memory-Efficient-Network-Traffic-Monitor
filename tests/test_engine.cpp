@@ -3,6 +3,7 @@
 // Build: see the README (CMake, make, or build.ps1).
 // Run:  run_tests   (from the repository root, so tests/test_data/ is found)
 #include <fstream>
+#include <algorithm>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -15,6 +16,7 @@
 #include "export.h"
 #include "min_heap.h"
 #include "record.h"
+#include "stable_bloom.h"
 #include "traffic_source.h"
 
 static int passed = 0, failed = 0;
@@ -384,6 +386,154 @@ int main() {
         EngineResults res;
         runRecords(readAll("tc04_spike.csv"), a, res);
         CHECK("Allow-listed device is never alerted on", res.exactAlerts.empty());
+    }
+
+    // ---------- experiment controls: seeds, window offset, ground-truth network ----------
+    {
+        std::vector<Record> recs = readAll("tc02_random_10000.csv");
+        EngineSettings a; a.memoryKB = 8; a.windowSeconds = 60;
+        EngineSettings b = a; b.seed = 0;
+        EngineResults ra, rb;
+        runRecords(recs, a, ra); runRecords(recs, b, rb);
+        CHECK("Seed 0 reproduces the original run exactly", ra.cmsAverageRelativeError == rb.cmsAverageRelativeError &&
+              ra.approxAlerts.size() == rb.approxAlerts.size() && ra.bloomMissedNew == rb.bloomMissedNew);
+        EngineSettings c = a; c.seed = 7;
+        EngineResults rc;
+        runRecords(recs, c, rc);
+        CHECK("Another seed gives different hash functions (different sketch error)", rc.cmsAverageRelativeError != ra.cmsAverageRelativeError);
+        CHECK("Another seed still never undercounts", rc.cmsUndercounts == 0);
+
+        CountMinSketch s1, s2;
+        cmsInit(s1, 4, 4); cmsInit(s2, 4, 4, 3);
+        CHECK("Count-Min salt changes the row seeds", s1.seeds[0] != s2.seeds[0]);
+        cmsFree(s1); cmsFree(s2);
+        BloomFilter bf;
+        bloomInit(bf, 1024, 4, 9);
+        bool allFound = true;
+        for (int i = 0; i < 200; i++) bloomInsert(bf, "k" + std::to_string(i));
+        for (int i = 0; i < 200; i++) allFound = allFound && bloomContains(bf, "k" + std::to_string(i));
+        CHECK("Bloom filter with another seed has no false negatives", allFound && bf.seed1 != 0x12345678u);
+        bloomClear(bf);
+        CHECK("Clearing a Bloom filter keeps its seeds", bf.seed1 != 0x12345678u);
+        bloomFree(bf);
+    }
+    {
+        EngineSettings s; s.windowSeconds = 10;
+        EngineResults r0, r5;
+        std::vector<Record> recs = readAll("tc01_small_known.csv");   // timestamps 1700000000 .. 1700000019
+        runRecords(recs, s, r0);
+        s.windowOffset = 5;
+        runRecords(recs, s, r5);
+        CHECK("Window offset 5 s shifts the boundaries (2 windows become 3)", r0.windows == 2 && r5.windows == 3);
+    }
+    {
+        EngineSettings s; s.windowSeconds = 1000; s.scanThreshold = 50; s.floodThreshold = 1000000;
+        EngineResults all, inside;
+        runRecords(readAll("tc04_spike.csv"), s, all);
+        parseIpNets("192.168.0.0/16", s.truthNets);
+        runRecords(readAll("tc04_spike.csv"), s, inside);
+        CHECK("Ground-truth network: infected hosts outside it are not counted", all.totalAttackers == 1 && inside.totalAttackers == 0);
+        CHECK("Ground-truth network does not change detection itself", all.exactAlerts.size() == inside.exactAlerts.size());
+    }
+    {
+        EngineSettings s; s.windowSeconds = 1000;
+        std::ostringstream full, labeled;
+        EngineResults r;
+        std::vector<Record> mixed;
+        const char* rows[] = {"1,10.0.0.1,10.0.9.1,80,6,10,1", "2,10.0.0.2,10.0.9.1,80,6,10,0", "3,10.0.0.3,10.0.9.1,80,6,10,2",
+                              "4,10.0.0.4,10.0.9.1,80,6,10,2"};
+        for (const char* row : rows) { Record rec; parseLine(row, rec); mixed.push_back(rec); }
+        s.featuresOut = &full; runRecords(mixed, s, r);
+        s.featuresOut = &labeled; s.featuresLabeledOnly = true; runRecords(mixed, s, r);
+        auto lines = [](const std::string& x) { return std::count(x.begin(), x.end(), '\n'); };
+        CHECK("Labeled-only features drop background device-windows (4 devices -> 2)", lines(full.str()) == 4 && lines(labeled.str()) == 2);
+    }
+
+    // ---------- R3: Stable Bloom filter, sliding window, exact forgetting, conservative Count-Min ----------
+    {
+        CHECK("Stable Bloom: P from the paper's formula is 30 (K = 4, Max = 3, 1% target)", sbDecrementsFor(4, 3, 1u << 24, 0.01) == 30);
+        StableBloom sb;
+        CHECK("Stable Bloom: rejects too little memory", !sbInit(sb, 4, 4));
+        sbInit(sb, 4096, 4);                                     // 16,384 two-bit cells
+        bool justInserted = true;
+        for (int i = 0; i < 200000; i++) {
+            std::string k = "c" + std::to_string(i);
+            sbInsert(sb, k);
+            if (i % 997 == 0) justInserted = justInserted && sbContains(sb, k);
+        }
+        CHECK("Stable Bloom: a key just inserted is always found", justInserted);
+        int fp = 0;
+        for (int i = 0; i < 20000; i++) fp += sbContains(sb, "fresh" + std::to_string(i));
+        double rate = fp / 20000.0;
+        CHECK("Stable Bloom: after 200,000 inserts into 4 KB it has not filled up (false positives under 5%)", rate < 0.05);
+        int oldFound = 0;
+        for (int i = 0; i < 1000; i++) oldFound += sbContains(sb, "c" + std::to_string(i));
+        CHECK("Stable Bloom: old keys fade (most of the first 1,000 are forgotten)", oldFound < 500);
+        BloomFilter plain;
+        bloomInit(plain, 4096, 4);
+        for (int i = 0; i < 200000; i++) bloomInsert(plain, "c" + std::to_string(i));
+        int pfp = 0;
+        for (int i = 0; i < 20000; i++) pfp += bloomContains(plain, "fresh" + std::to_string(i));
+        CHECK("A plain Bloom filter of the same size is full (almost every fresh key looks seen)", pfp > 19000);
+        bloomFree(plain);
+    }
+    {
+        // "a" contacts "b" in windows 0, 2 and 6; "z" sends one flow in every window so every window closes.
+        auto run = [&](int bloomMode, int slices, int exactForget, std::vector<long long>& approxNew, std::vector<long long>& exactNew) {
+            std::vector<Record> recs;
+            for (int w = 0; w < 8; w++) {
+                Record z; parseLine(std::to_string(w * 10 + 5) + ",z,y,80,6,1,0", z); recs.push_back(z);
+                if (w == 0 || w == 2 || w == 6) { Record a; parseLine(std::to_string(w * 10 + 1) + ",a,b,80,6,1,0", a); recs.push_back(a); }
+            }
+            std::sort(recs.begin(), recs.end(), [](const Record& x, const Record& y) { return x.timestamp < y.timestamp; });
+            EngineSettings s; s.windowSeconds = 10; s.memoryKB = 64; s.bloomMode = bloomMode; s.bloomSlices = slices; s.exactForget = exactForget;
+            Engine e;
+            engineBegin(e, s);
+            approxNew.clear(); exactNew.clear();
+            e.onWindow = [&](const Engine& en, size_t, size_t) {
+                approxNew.push_back(cmsEstimate(en.cmsWinNew, "a"));
+                exactNew.push_back(hashCount(en.winNew, "a"));
+            };
+            for (const Record& r : recs) engineProcess(e, r);
+            engineEnd(e);
+            engineFree(e);
+        };
+        std::vector<long long> an, en;
+        run(BLOOM_SLIDING, 3, EXACT_NEVER, an, en);
+        CHECK("Sliding Bloom (3 slices): new in window 0, remembered in window 2, forgotten by window 6",
+              an.size() == 8 && an[0] == 1 && an[2] == 0 && an[6] == 1);
+        CHECK("Exact side that never forgets: new only the first time", en[0] == 1 && en[2] == 0 && en[6] == 0);
+        run(BLOOM_NEVER, 4, EXACT_WINDOW, an, en);
+        CHECK("Exact forgetting every window: the same connection is new again in windows 2 and 6", en[0] == 1 && en[2] == 1 && en[6] == 1);
+        run(BLOOM_NEVER, 4, EXACT_ROTATE, an, en);
+        CHECK("Exact rotate (two tables): forgotten after two windows", en[0] == 1 && en[2] == 1 && en[6] == 1);
+        std::vector<Record> pair2;
+        for (int w = 0; w < 4; w++) { Record a; parseLine(std::to_string(w * 10 + 1) + ",a,b,80,6,1,0", a); pair2.push_back(a); }
+        EngineSettings s2; s2.windowSeconds = 10; s2.exactForget = EXACT_ROTATE;
+        Engine e2; engineBegin(e2, s2);
+        std::vector<long long> rot;
+        e2.onWindow = [&](const Engine& en2, size_t, size_t) { rot.push_back(hashCount(en2.winNew, "a")); };
+        for (const Record& r : pair2) engineProcess(e2, r);
+        engineEnd(e2); engineFree(e2);
+        CHECK("Exact rotate: seen in the previous window means not new", rot.size() == 4 && rot[0] == 1 && rot[1] == 0 && rot[2] == 0 && rot[3] == 0);
+        run(BLOOM_STABLE, 4, EXACT_NEVER, an, en);
+        CHECK("Stable Bloom mode runs in the engine and reports the first contact as new", an.size() == 8 && an[0] == 1);
+    }
+    {
+        std::vector<Record> recs = readAll("tc02_random_10000.csv");
+        EngineSettings a; a.memoryKB = 8; a.windowSeconds = 60;
+        EngineSettings c = a; c.cmsConservative = true;
+        EngineResults ra, rc;
+        runRecords(recs, a, ra); runRecords(recs, c, rc);
+        CHECK("Conservative Count-Min never undercounts", rc.cmsUndercounts == 0);
+        CHECK("Conservative Count-Min overcounts no more than the standard update", rc.cmsWeightedError <= ra.cmsWeightedError + 1e-12);
+        EngineSettings sl = a; sl.bloomMode = BLOOM_SLIDING; sl.bloomSlices = 4;
+        EngineSettings st = a; st.bloomMode = BLOOM_STABLE;
+        EngineResults rs, rt;
+        runRecords(recs, sl, rs); runRecords(recs, st, rt);
+        CHECK("Sliding and Stable modes stay inside the same memory budget as the others",
+              rs.approxBytes <= ra.approxBytes + 64 && rt.approxBytes <= ra.approxBytes + 64 && rs.approxBytes > 0 && rt.approxBytes > 0);
+        CHECK("Mode names", bloomModeName(BLOOM_SLIDING) == "sliding" && bloomModeName(BLOOM_STABLE) == "stable" && exactForgetName(EXACT_WINDOW) == "window");
     }
 
     std::cout << "\n" << passed << " passed, " << failed << " failed\n";
