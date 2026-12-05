@@ -11,7 +11,11 @@
 #include "api.h"
 
 static HttpServer* g_server = nullptr;
-static void onSignal(int) { if (g_server) g_server->stop(); }
+static volatile std::sig_atomic_t g_signal = 0;
+static void onSignal(int sig) {
+    g_signal = sig;
+    if (g_server) g_server->stop();
+}
 
 int main(int argc, char** argv) {
     std::string host = "127.0.0.1", root = ".";
@@ -60,6 +64,8 @@ int main(int argc, char** argv) {
     std::string error;
     if (!server.run(error)) { std::cerr << error << "\n"; return 1; }
     service.stop();
-    std::cout << "Server stopped.\n";
+    std::cout << "Server stopped" << (g_signal ? " by signal " + std::to_string(static_cast<int>(g_signal)) +
+                                      (g_signal == SIGINT ? " (SIGINT)" : g_signal == SIGTERM ? " (SIGTERM)" : "") : std::string())
+              << ".\n" << std::flush;
     return 0;
 }
