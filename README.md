@@ -164,22 +164,6 @@ A small assert-style harness, no framework. Test inputs in `tests/test_data/` ar
 - **No logins or HTTPS:** the server is meant for one analyst on one computer.
 - **IPv4 only** for the home-network filter.
 
-## Repository layout
-| Folder | What goes there | Owner |
-|---|---|---|
-| `core/` | All algorithms and data structures, traffic sources and parsers (C++, no printing) | per file in `core/README.md` |
-| `cli/` | The `monitor` program: menu and commands | Team |
-| `server/` | HTTP server, REST API, live sessions | Bliss |
-| `web/` | Main page and analyst console (display only, no algorithms) | Bliss |
-| `tests/` | Unit, server and end-to-end tests, test cases | Team |
-| `scripts/` | Python: data download and converters, dataset summary, leave-one-out analysis and figures | Bliss |
-| `models/` | Trained decision trees (CTU-13 scenario 10) | Team |
-| `results/` | Experiment results (real data) | Team |
-| `data/` | Dataset instructions and a CTU-13 sample (large data is not committed) | Bliss |
-| `docs/` | Architecture, API, roadmap, figures | Team |
-
-Every folder has its own README. Earlier iterations are in [Streaming-Network-Traffic-Monitor](https://github.com/Bliss010/Streaming-Network-Traffic-Monitor).
-
 ## References
 - Cormode, G., Muthukrishnan, S. An improved data stream summary: the count-min sketch and its applications. *J. Algorithms* 55(1), 2005.
 - Bloom, B. H. Space/time trade-offs in hash coding with allowable errors. *Commun. ACM* 13(7), 1970.
