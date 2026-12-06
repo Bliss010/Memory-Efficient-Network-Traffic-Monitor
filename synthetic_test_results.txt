@@ -1,0 +1,90 @@
+ITERATION 4 - SYNTHETIC DEVELOPMENT TESTING
+PASS empty table
+PASS forced collision and repeated keys
+PASS missing key
+PASS alphabetical tie at cutoff
+PASS tie independent of insertion order
+PASS zero k
+PASS negative k
+PASS oversized k
+
+SYNTHETIC CSV: first 1000 records
+PASS all device counts and total
+PASS all connection counts and total
+PASS first-seen decisions on every record
+PASS missing source and pair
+PASS top-k against full sort: k=1
+PASS top-k against full sort: k=10
+PASS top-k against full sort: k=100
+PASS top-k against full sort: k=0
+PASS top-k against full sort: k=-1
+PASS all connection ranks
+1. 10.0.0.1 : 516
+2. 10.0.0.2 : 171
+3. 10.0.0.3 : 73
+4. 10.0.0.4 : 51
+5. 10.9.9.9 : 50
+6. 10.0.0.5 : 29
+7. 10.0.0.6 : 17
+8. 10.0.0.8 : 14
+9. 10.0.0.50 : 11
+10. 10.0.0.7 : 11
+Distinct sources: 34
+Distinct connections: 192
+First-seen connections: 192
+Repeat connections: 808
+
+SYNTHETIC CSV: first 10000 records
+PASS all device counts and total
+PASS all connection counts and total
+PASS first-seen decisions on every record
+PASS missing source and pair
+PASS top-k against full sort: k=1
+PASS top-k against full sort: k=10
+PASS top-k against full sort: k=100
+PASS top-k against full sort: k=0
+PASS top-k against full sort: k=-1
+PASS all connection ranks
+1. 10.0.0.1 : 5326
+2. 10.0.0.2 : 1545
+3. 10.0.0.3 : 762
+4. 10.9.9.9 : 489
+5. 10.0.0.4 : 461
+6. 10.0.0.5 : 300
+7. 10.0.0.6 : 192
+8. 10.0.0.7 : 153
+9. 10.0.0.8 : 102
+10. 10.0.0.50 : 95
+Distinct sources: 50
+Distinct connections: 869
+First-seen connections: 869
+Repeat connections: 9131
+
+SYNTHETIC CSV: first 100000 records
+PASS all device counts and total
+PASS all connection counts and total
+PASS first-seen decisions on every record
+PASS missing source and pair
+PASS top-k against full sort: k=1
+PASS top-k against full sort: k=10
+PASS top-k against full sort: k=100
+PASS top-k against full sort: k=0
+PASS top-k against full sort: k=-1
+PASS all connection ranks
+1. 10.0.0.1 : 53651
+2. 10.0.0.2 : 15972
+3. 10.0.0.3 : 7456
+4. 10.9.9.9 : 4980
+5. 10.0.0.4 : 4185
+6. 10.0.0.5 : 2744
+7. 10.0.0.6 : 1912
+8. 10.0.0.7 : 1395
+9. 10.0.0.8 : 1046
+10. 10.0.0.50 : 864
+Distinct sources: 51
+Distinct connections: 5508
+First-seen connections: 5508
+Repeat connections: 94492
+
+Total checks: 38
+Failed checks: 0
