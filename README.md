@@ -155,14 +155,6 @@ A small assert-style harness, no framework. Test inputs in `tests/test_data/` ar
 | Analyst console | Complete | Live alerts with actions, device lookup, algorithms panel; tested in a browser |
 | Random forest, deployment | Planned | See [`docs/ROADMAP.md`](docs/ROADMAP.md) |
 
-## Known limitations
-- **Labeled results come from one network** (CTU-13, 2011, 13 captures); CAIDA has no labels, so its alerts are unverified. TII-SSRC-23 (2023 testbed) is next.
-- **Small test sets for some scenarios:** scenario 11 has 178 verified device-windows and scenario 7 has 189.
-- **Hash-seed and scenario intervals differ:** the 95% intervals above are over scenarios; three hash seeds per setting.
-- **Results depend on settings:** memory split, window length and Bloom reset mode.
-- **Alerts live in memory:** the alert log and allow-list are lost when the server restarts.
-- **No logins or HTTPS:** the server is meant for one analyst on one computer.
-- **IPv4 only** for the home-network filter.
 
 ## References
 - Cormode, G., Muthukrishnan, S. An improved data stream summary: the count-min sketch and its applications. *J. Algorithms* 55(1), 2005.
