@@ -77,6 +77,10 @@ public:
 
     std::string experimentsJson() const;   // result CSV files written by bench / mlsweep
 
+    // Files that keep the alert log and the allow-list across server restarts (in resultsDir).
+    std::string alertsFile() const { return resultsDir_ + "/console_alerts.tsv"; }
+    std::string allowListFile() const { return resultsDir_ + "/console_allowlist.txt"; }
+
 private:
     std::string dataDir_, modelDir_, resultsDir_;
 
@@ -108,6 +112,11 @@ private:
     long long nextAlertId_ = 1;
     std::vector<std::string> allowList_;
 
+    double lastAlertSave_ = 0;            // throttles alert-log writes to once per second
+
+    void loadSavedState();                // alert log + allow-list from disk, at start-up
+    void saveAlertsLocked();              // caller holds dataMutex_
+    void saveAllowListLocked() const;     // caller holds dataMutex_
     void workerLoop();
     void onWindow(const Engine& e, size_t exactFrom, size_t approxFrom);
     void pushEvent(const std::string& type, const std::string& json);

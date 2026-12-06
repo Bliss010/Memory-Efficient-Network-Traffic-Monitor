@@ -205,7 +205,7 @@ static std::string joinNames(const std::vector<std::string>& files, size_t from)
 static int commandBench(EngineSettings base, const std::vector<std::string>& files, int runs, std::string outPath) {
     if (files.empty()) { std::cerr << "Usage: monitor bench FILE1 FILE2 FILE3 [options]\n"; return 1; }
     const long memories[] = {16, 32, 64, 128, 256, 512, 1024};
-    const int modes[] = {BLOOM_NEVER, BLOOM_RESET, BLOOM_ROTATE};
+    const int modes[] = {BLOOM_NEVER, BLOOM_RESET, BLOOM_ROTATE, BLOOM_SLIDING, BLOOM_STABLE};   // R3: sliding + Stable Bloom
     if (outPath.empty()) outPath = "results/benchmark_" + joinNames(files, 0) + ".csv";
     std::string jsonPath = outPath.substr(0, outPath.size() >= 4 && outPath.substr(outPath.size() - 4) == ".csv" ? outPath.size() - 4 : outPath.size()) + ".json";
     std::ofstream csv(outPath);

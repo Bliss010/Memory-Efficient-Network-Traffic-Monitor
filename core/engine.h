@@ -14,16 +14,22 @@
 #include "stable_bloom.h"
 #include "decision_tree.h"
 
-// An IPv4 network such as 147.32.0.0/16 ("home network" in tools like Zeek and Snort).
+// A network such as 147.32.0.0/16 or 2001:db8::/32 ("home network" in tools like Zeek and Snort).
 struct IpNet {
-    unsigned int address = 0;
+    unsigned int address = 0;       // IPv4: network address and mask
     unsigned int mask = 0;
+    bool v6 = false;                // IPv6: 16-byte network address and prefix length
+    unsigned char address6[16] = {};
+    int prefix6 = 0;
 };
-// Parses "a.b.c.d/len" (or a single address). Returns false if the text is not a valid IPv4 network.
+// Parses "a.b.c.d/len" or an IPv6 network like "2001:db8::/32" (or a single address).
+// Returns false if the text is not a valid network.
 bool parseIpNet(const std::string& text, IpNet& out);
-// Parses a comma-separated list of networks.
+// Parses a comma-separated list of networks (IPv4 and IPv6 can be mixed).
 bool parseIpNets(const std::string& text, std::vector<IpNet>& out);
-// True if ip is an IPv4 address inside one of the networks.
+// Parses an IPv6 address, including the "::" shorthand and a trailing IPv4 part (::ffff:1.2.3.4).
+bool parseIpv6(const std::string& s, unsigned char out[16]);
+// True if ip is inside one of the networks (IPv4 addresses match IPv4 networks, IPv6 match IPv6).
 bool inNetworks(const std::string& ip, const std::vector<IpNet>& nets);
 
 // How the Bloom filter is reset between time windows.

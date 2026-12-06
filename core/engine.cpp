@@ -122,7 +122,85 @@ static bool parseIpv4(const std::string& s, unsigned int& out) {
     return true;
 }
 
+static int hexValue(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+// Splits at ':' and fills up to `max` 16-bit groups; a part with a '.' is an embedded IPv4 (two groups).
+static bool ipv6Groups(const std::string& s, std::vector<unsigned int>& groups, bool allowIpv4Tail) {
+    if (s.empty()) return true;
+    size_t start = 0;
+    while (true) {
+        size_t colon = s.find(':', start);
+        std::string part = s.substr(start, colon == std::string::npos ? std::string::npos : colon - start);
+        if (colon == std::string::npos && allowIpv4Tail && part.find('.') != std::string::npos) {
+            unsigned int v4;
+            if (!parseIpv4(part, v4)) return false;
+            groups.push_back(v4 >> 16);
+            groups.push_back(v4 & 0xFFFF);
+            return true;
+        }
+        if (part.empty() || part.size() > 4) return false;
+        unsigned int g = 0;
+        for (char ch : part) { int v = hexValue(ch); if (v < 0) return false; g = g * 16 + static_cast<unsigned int>(v); }
+        groups.push_back(g);
+        if (colon == std::string::npos) return true;
+        start = colon + 1;
+    }
+}
+
+bool parseIpv6(const std::string& s, unsigned char out[16]) {
+    if (s.find(':') == std::string::npos || s.size() > 45) return false;
+    size_t dbl = s.find("::");
+    if (dbl != std::string::npos && s.find("::", dbl + 1) != std::string::npos) return false;   // "::" only once
+    std::vector<unsigned int> head, tail;
+    if (dbl == std::string::npos) {
+        if (!ipv6Groups(s, head, true) || head.size() != 8) return false;
+    } else {
+        std::string left = s.substr(0, dbl), right = s.substr(dbl + 2);
+        if (!ipv6Groups(left, head, false) || !ipv6Groups(right, tail, true)) return false;
+        if (head.size() + tail.size() > 7) return false;      // "::" stands for at least one zero group
+    }
+    std::vector<unsigned int> all(head);
+    all.resize(8 - tail.size(), 0);
+    all.insert(all.end(), tail.begin(), tail.end());
+    for (int i = 0; i < 8; i++) { out[2 * i] = static_cast<unsigned char>(all[i] >> 8); out[2 * i + 1] = static_cast<unsigned char>(all[i] & 0xFF); }
+    return true;
+}
+
+static bool inPrefix6(const unsigned char a[16], const unsigned char net[16], int prefix) {
+    int full = prefix / 8, rest = prefix % 8;
+    for (int i = 0; i < full; i++) if (a[i] != net[i]) return false;
+    if (rest == 0) return true;
+    unsigned char m = static_cast<unsigned char>(0xFF << (8 - rest));
+    return (a[full] & m) == (net[full] & m);
+}
+
 bool parseIpNet(const std::string& text, IpNet& out) {
+    if (text.find(':') != std::string::npos) {            // IPv6 network
+        size_t slash6 = text.find('/');
+        int len = 128;
+        if (slash6 != std::string::npos) {
+            std::string l = text.substr(slash6 + 1);
+            if (l.empty() || l.size() > 3) return false;
+            for (char ch : l) if (ch < '0' || ch > '9') return false;
+            len = std::stoi(l);
+            if (len > 128) return false;
+        }
+        unsigned char a6[16];
+        if (!parseIpv6(text.substr(0, slash6), a6)) return false;
+        out = IpNet{};
+        out.v6 = true;
+        out.prefix6 = len;
+        for (int i = 0; i < 16; i++) out.address6[i] = a6[i];
+        int full = len / 8, rest = len % 8;                // clear the host bits, like the IPv4 mask
+        for (int i = (rest ? full + 1 : full); i < 16; i++) out.address6[i] = 0;
+        if (rest) out.address6[full] &= static_cast<unsigned char>(0xFF << (8 - rest));
+        return true;
+    }
     size_t slash = text.find('/');
     std::string addr = text.substr(0, slash);
     int len = 32;
@@ -155,10 +233,17 @@ bool parseIpNets(const std::string& text, std::vector<IpNet>& out) {
 }
 
 bool inNetworks(const std::string& ip, const std::vector<IpNet>& nets) {
+    if (ip.find(':') != std::string::npos) {               // IPv6 address: compare with IPv6 networks only
+        unsigned char a6[16];
+        if (!parseIpv6(ip, a6)) return false;
+        for (const IpNet& n : nets)
+            if (n.v6 && inPrefix6(a6, n.address6, n.prefix6)) return true;
+        return false;
+    }
     unsigned int a;
     if (!parseIpv4(ip, a)) return false;
     for (const IpNet& n : nets)
-        if ((a & n.mask) == n.address) return true;
+        if (!n.v6 && (a & n.mask) == n.address) return true;
     return false;
 }
 

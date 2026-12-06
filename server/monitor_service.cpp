@@ -72,7 +72,91 @@ static size_t sketchBytesOf(const Engine& e) {
 }
 
 MonitorService::MonitorService(std::string dataDir, std::string modelDir, std::string resultsDir)
-    : dataDir_(std::move(dataDir)), modelDir_(std::move(modelDir)), resultsDir_(std::move(resultsDir)) {}
+    : dataDir_(std::move(dataDir)), modelDir_(std::move(modelDir)), resultsDir_(std::move(resultsDir)) {
+    loadSavedState();
+}
+
+// ---------- saved state: the alert log and the allow-list survive a restart ----------
+// Alert log format: one alert per line, tab-separated, after a header line starting with '#':
+// id, window, time, ip, side, reason, status, value, labeledInfected, flows, newConnections, ports, bytes
+static std::vector<std::string> splitTabs(const std::string& line) {
+    std::vector<std::string> out;
+    size_t start = 0;
+    while (true) {
+        size_t tab = line.find('\t', start);
+        out.push_back(line.substr(start, tab == std::string::npos ? std::string::npos : tab - start));
+        if (tab == std::string::npos) break;
+        start = tab + 1;
+    }
+    return out;
+}
+
+static bool cleanField(const std::string& s) {      // fields must not contain tabs or line breaks
+    return s.find_first_of("\t\r\n") == std::string::npos;
+}
+
+void MonitorService::loadSavedState() {
+    std::lock_guard<std::mutex> lk(dataMutex_);
+    {
+        std::ifstream f(allowListFile());
+        std::string line;
+        while (std::getline(f, line)) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+            if (line.empty() || line[0] == '#' || line.size() > 64) continue;
+            if (std::find(allowList_.begin(), allowList_.end(), line) == allowList_.end()) allowList_.push_back(line);
+        }
+    }
+    std::ifstream f(alertsFile());
+    std::string line;
+    while (std::getline(f, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty() || line[0] == '#') continue;
+        std::vector<std::string> v = splitTabs(line);
+        if (v.size() != 13) continue;
+        try {
+            AlertEntry a{std::stoll(v[0]), std::stol(v[1]), std::stod(v[2]), v[3], v[4], v[5], v[6], std::stoll(v[7]), v[8] == "1"};
+            a.flows = std::stoll(v[9]); a.newConnections = std::stoll(v[10]); a.ports = std::stoll(v[11]); a.bytes = std::stoll(v[12]);
+            if (a.status != "new" && a.status != "acknowledged" && a.status != "false-alarm") continue;
+            alerts_.push_back(a);
+            if (alerts_.size() > kMaxAlerts) alerts_.pop_front();
+            if (a.id >= nextAlertId_) nextAlertId_ = a.id + 1;
+        } catch (...) {
+            continue;                                    // skip a damaged line, keep the rest
+        }
+    }
+}
+
+void MonitorService::saveAlertsLocked() {
+    std::error_code ec;
+    fs::create_directories(resultsDir_, ec);
+    std::string tmp = alertsFile() + ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::trunc);
+        if (!f) return;                                  // results folder not writable: keep running
+        f << "# Sketch-Radar alert log: id window time ip side reason status value labeledInfected flows newConnections ports bytes\n";
+        for (const AlertEntry& a : alerts_) {
+            if (!cleanField(a.ip) || !cleanField(a.side) || !cleanField(a.reason) || !cleanField(a.status)) continue;
+            f << a.id << '\t' << a.window << '\t' << a.time << '\t' << a.ip << '\t' << a.side << '\t' << a.reason << '\t'
+              << a.status << '\t' << a.value << '\t' << (a.labeledInfected ? 1 : 0) << '\t' << a.flows << '\t'
+              << a.newConnections << '\t' << a.ports << '\t' << a.bytes << '\n';
+        }
+    }
+    fs::rename(tmp, alertsFile(), ec);                   // replace in one step, so a crash never leaves half a file
+    lastAlertSave_ = wallSeconds();
+}
+
+void MonitorService::saveAllowListLocked() const {
+    std::error_code ec;
+    fs::create_directories(resultsDir_, ec);
+    std::string tmp = allowListFile() + ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::trunc);
+        if (!f) return;
+        f << "# Sketch-Radar allow-list: one device per line; these devices are never alerted on\n";
+        for (const std::string& ip : allowList_) if (cleanField(ip)) f << ip << '\n';
+    }
+    fs::rename(tmp, allowListFile(), ec);
+}
 
 MonitorService::~MonitorService() { stop(); }
 
@@ -190,7 +274,7 @@ bool configFromParams(const std::map<std::string, std::string>& p, SessionConfig
     cfg.useTrees = trees != "0" && trees != "false";
     cfg.engine.localNets.clear();
     std::string nets = get("localNet", "");
-    if (!nets.empty() && !parseIpNets(nets, cfg.engine.localNets)) { error = "localNet must look like 147.32.0.0/16"; return false; }
+    if (!nets.empty() && !parseIpNets(nets, cfg.engine.localNets)) { error = "localNet must look like 147.32.0.0/16 or 2001:db8::/32"; return false; }
     return true;
 }
 
@@ -231,7 +315,13 @@ bool MonitorService::start(const SessionConfig& cfgIn, std::string& error) {
     {
         std::lock_guard<std::mutex> lk(dataMutex_);
         cfg.engine.allowList = allowList_;
+        if (!alerts_.empty()) {                      // keep the previous session's alerts in a backup file
+            std::error_code ec;
+            fs::copy_file(alertsFile(), resultsDir_ + "/console_alerts_previous.tsv", fs::copy_options::overwrite_existing, ec);
+        }
         alerts_.clear();
+        nextAlertId_ = 1;                            // each session numbers its alerts from 1
+        saveAlertsLocked();
         events_.clear();
         endSummary_.clear();
     }
@@ -284,6 +374,7 @@ void MonitorService::workerLoop() {
     {
         std::lock_guard<std::mutex> lk(dataMutex_);
         endSummary_ = j.str();
+        saveAlertsLocked();                          // every alert of the finished session is on disk
     }
     pushEvent("end", j.str());
     running_ = false;
@@ -341,6 +432,7 @@ void MonitorService::onWindow(const Engine& e, size_t exactFrom, size_t approxFr
              .key("bytes").value(a.bytes).endObject();
         }
         j.endArray();
+        if (!fresh.empty() && now - lastAlertSave_ >= 1.0) saveAlertsLocked();
     }
     // Top talkers: the sketch's candidates every window; the exact min-heap while the table is small enough.
     std::vector<DeviceCount> top(e.topDevices.size);
@@ -437,7 +529,7 @@ bool MonitorService::setAlertStatus(long long id, const std::string& status, std
     }
     std::lock_guard<std::mutex> lk(dataMutex_);
     for (AlertEntry& a : alerts_)
-        if (a.id == id) { a.status = status; return true; }
+        if (a.id == id) { a.status = status; saveAlertsLocked(); return true; }
     error = "no alert with id " + std::to_string(id);
     return false;
 }
@@ -449,6 +541,7 @@ bool MonitorService::setAllowed(const std::string& ip, bool allowed, std::string
     auto it = std::find(allowList_.begin(), allowList_.end(), ip);
     if (allowed && it == allowList_.end()) allowList_.push_back(ip);
     if (!allowed && it != allowList_.end()) allowList_.erase(it);
+    saveAllowListLocked();
     if (engine_) {                                   // takes effect in the running session immediately
         if (allowed && hashCount(engine_->allowed, ip) == 0) hashUpdate(engine_->allowed, ip);
         if (!allowed) tableRemove(engine_->allowed, ip);

@@ -17,3 +17,6 @@ run_server_tests
 run_server_tests.exe
 __pycache__/
 .firebase/
+
+results/console_alerts*.tsv
+results/console_allowlist.txt

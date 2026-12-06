@@ -331,6 +331,35 @@ int main() {
         CHECK("A list of networks parses", parseIpNets("147.32.0.0/16,10.0.0.0/8", nets) && nets.size() == 2);
         CHECK("Inside / outside / IPv6 checks", inNetworks("147.32.84.165", nets) && inNetworks("10.9.9.9", nets) &&
               !inNetworks("8.8.8.8", nets) && !inNetworks("2001::1", nets));
+        // IPv6 home networks
+        IpNet n6;
+        std::vector<IpNet> v6, mixed;
+        CHECK("IPv6 network 2001:db8::/32 parses", parseIpNet("2001:db8::/32", n6) && n6.v6 && n6.prefix6 == 32);
+        CHECK("IPv6 parsing: full form, '::' shorthand and embedded IPv4", ([] {
+            unsigned char a[16], b[16], c[16];
+            bool ok = parseIpv6("2001:0db8:0000:0000:0000:0000:0000:0001", a) && parseIpv6("2001:db8::1", b) && parseIpv6("::ffff:10.1.2.3", c);
+            for (int i = 0; i < 16; i++) ok = ok && a[i] == b[i];
+            return ok && c[10] == 0xFF && c[11] == 0xFF && c[12] == 10 && c[15] == 3;
+        }()));
+        CHECK("Bad IPv6 networks are rejected",
+              !parseIpNet("2001:::1/32", n6) && !parseIpNet("2001::1::2/64", n6) && !parseIpNet("12345::/16", n6) &&
+              !parseIpNet("2001:db8::/129", n6) && !parseIpNet("2001:db8:g::/32", n6) && !parseIpNet("1:2:3:4:5:6:7:8:9", n6));
+        CHECK("Inside / outside an IPv6 network",
+              parseIpNets("2001:db8::/32", v6) && inNetworks("2001:db8::1", v6) && inNetworks("2001:DB8:ffff::abcd", v6) &&
+              !inNetworks("2001:db9::1", v6) && !inNetworks("147.32.84.165", v6));
+        CHECK("IPv6 prefix not on a byte boundary (fe80::/10)", ([] {
+            std::vector<IpNet> ll;
+            return parseIpNets("fe80::/10", ll) && inNetworks("fe80::1", ll) && inNetworks("febf::1", ll) && !inNetworks("fec0::1", ll);
+        }()));
+        CHECK("Mixed IPv4 + IPv6 list: each address matches its own family",
+              parseIpNets("147.32.0.0/16,2001:db8::/32", mixed) && mixed.size() == 2 && inNetworks("147.32.84.165", mixed) &&
+              inNetworks("2001:db8::5", mixed) && !inNetworks("8.8.8.8", mixed) && !inNetworks("2002::1", mixed));
+        CHECK("Host bits are cleared (2001:db8::99/32 equals 2001:db8::/32)", ([] {
+            IpNet x, y;
+            bool ok = parseIpNet("2001:db8::99/32", x) && parseIpNet("2001:db8::/32", y);
+            for (int i = 0; i < 16; i++) ok = ok && x.address6[i] == y.address6[i];
+            return ok;
+        }()));
         EngineSettings s;
         s.windowSeconds = 1000; s.scanThreshold = 50; s.floodThreshold = 1000000;
         EngineResults res;
