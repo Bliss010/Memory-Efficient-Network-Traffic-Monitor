@@ -3,7 +3,7 @@
 
 **When are sketches good enough?** A C++ network traffic monitor that detects infected devices twice, once with exact hash tables and once with fixed-memory sketches (Count-Min Sketch and Bloom filters), and measures how small the sketches can get before real attacks are missed. It comes with a live analyst console served by our own C++ web server.
 
-Course project for Data Structures and Algorithms in C++. Team: Bliss Machado, Paulina Skurzak, Tapuwa Kabaira.
+Course project for Data Structures and Algorithms in C++. 
 
 **Intended users:** network administrators and security analysts who must watch traffic on devices with little memory (routers, network taps, small appliances), and who want to know when a cheap, fixed-memory monitor is as trustworthy as an exact one.
 
