@@ -1,5 +1,5 @@
 
-# Sketch-Radar.
+# Sketch-Radar: Exact vs. sketch-based network attack detection in C++, tested on CTU-13 and CAIDA 2026, deployed on Azure.
 
 **When are sketches good enough?** A C++ network traffic monitor that detects infected devices twice, once with exact hash tables and once with fixed-memory sketches (Count-Min Sketch and Bloom filters), and measures how small the sketches can get before real attacks are missed. It comes with a live analyst console served by our own C++ web server.
 
